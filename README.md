@@ -27,17 +27,23 @@ Pool Autopsy Studio reconstructs a Solana token's story in under a minute — tr
    ```
 3. Put your own `COINGECKO_API_KEY` (required) and `GEMINI_API_KEY` (optional) in `.env`. Never commit `.env` to version control.
    - `GEMINI_API_KEY` is optional: without it, the app works in full and shows deterministic rule-based summaries.
-4. Start the server:
+4. Run the development server:
    ```bash
    npm run dev
    ```
+   Or build and run the production server:
+   ```bash
+   npm run build
+   npm start
+   ```
 5. Open `http://localhost:3000` in your browser.
 
-Other available scripts from `package.json`:
-- `npm run build` — Build the Next.js production bundle.
-- `npm start` — Run the server with `node server.ts`.
-- `npm run lint` — Run ESLint across the repository.
-- `npm run clean` — Clean the Next.js build cache.
+All scripts in `package.json`:
+- `npm run dev` — Run the development server (`tsx server.ts`).
+- `npm run build` — Build the Next.js production bundle (`NODE_ENV=production next build`).
+- `npm start` — Run the production server (`NODE_ENV=production node server.ts`).
+- `npm run lint` — Run ESLint across the repository (`eslint .`).
+- `npm run clean` — Clean the Next.js build cache (`next clean`).
 
 ---
 

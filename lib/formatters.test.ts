@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { formatApiResponse } from './formatters';
 
 test('formatApiResponse formats CoinGecko ping payload into readable fields', () => {
@@ -39,4 +41,34 @@ test('formatApiResponse handles arbitrary fallback JSON safely', () => {
   const formatted = formatApiResponse('sol-info', { ok: true, status: 'alive' });
   assert.equal(formatted.fields.length, 2);
   assert.match(formatted.prettyJson, /"alive"/);
+});
+
+test('production build config has NODE_ENV=production in build and start scripts, explicit app/not-found.tsx and app/global-error.tsx, and server.ts build-phase guard', () => {
+  const rootDir = process.cwd();
+  const pkgJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'),
+  ) as { scripts?: Record<string, string> };
+
+  assert.equal(pkgJson.scripts?.build, 'NODE_ENV=production next build');
+  assert.equal(pkgJson.scripts?.start, 'NODE_ENV=production node server.ts');
+
+  const notFoundContent = fs.readFileSync(
+    path.join(rootDir, 'app', 'not-found.tsx'),
+    'utf8',
+  );
+  assert.ok(notFoundContent.includes('Page not found'));
+  assert.ok(notFoundContent.includes('href="/"'));
+
+  const globalErrorContent = fs.readFileSync(
+    path.join(rootDir, 'app', 'global-error.tsx'),
+    'utf8',
+  );
+  assert.ok(globalErrorContent.includes("'use client'"));
+
+  const serverContent = fs.readFileSync(
+    path.join(rootDir, 'server.ts'),
+    'utf8',
+  );
+  assert.ok(serverContent.includes("process.env.NEXT_PHASE === 'phase-production-build'"));
+  assert.ok(serverContent.includes("process.env.NODE_ENV !== 'production'"));
 });

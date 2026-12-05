@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "next build",
-    "start": "node server.ts",
+    "build": "NODE_ENV=production next build",
+    "start": "NODE_ENV=production node server.ts",
     "lint": "eslint .",
     "clean": "next clean"
   },

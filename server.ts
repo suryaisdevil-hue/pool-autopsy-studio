@@ -165,6 +165,15 @@ export function createApiRouter() {
 }
 
 async function startServer() {
+  const envMap = process.env as Record<string, string | undefined>;
+  if (
+    envMap.NODE_ENV !== 'development' &&
+    envMap.NODE_ENV !== 'production' &&
+    envMap.NODE_ENV !== 'test'
+  ) {
+    envMap.NODE_ENV = 'production';
+  }
+
   const dev = process.env.NODE_ENV !== 'production';
   const hostname = '0.0.0.0';
   const port = Number(process.env.PORT) || 3000;
@@ -185,11 +194,15 @@ async function startServer() {
   });
 
   app.listen(port, hostname, () => {
-    console.log(`Rug Radar Agent server listening on http://${hostname}:${port}`);
+    console.log(
+      `Pool Autopsy Studio server (${dev ? 'development' : 'production'}) listening on http://${hostname}:${port}`,
+    );
   });
 }
 
+const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';
 const isDirectRun =
+  !isBuildPhase &&
   typeof process.argv[1] === 'string' &&
   path.resolve(process.argv[1]) === path.resolve(__filename);
 
