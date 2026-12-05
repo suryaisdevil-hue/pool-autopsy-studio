@@ -1,0 +1,6 @@
+{
+  "name": "CoinGecko Pro API Tester",
+  "description": "Server-side CoinGecko Pro API key and Solana on-chain token info verification utility.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
