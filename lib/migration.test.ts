@@ -66,18 +66,19 @@ test('selectTopPoolsByVolume picks up to 6 pools sorted descending by 24h volume
   assert.equal(selected[5].volume24hUsd, 150_000);
 });
 
-test('computeMigrationAnalytics treats days before earliest candle as unknown (no data), missing days after earliest candle as zero volume, and computes shares, leadership changes, and events only on days where every tracked pool has data', () => {
+test('computeMigrationAnalytics treats days before earliest candle as unknown (no data), missing days after earliest candle as zero volume, computes daily shares among the pools that have data that day, and detects sustained leadership changes on days with at least 2 pools with data and >= $1,000 total volume', () => {
   const tokenAddr = 'So11111111111111111111111111111111111111112';
 
   // Build 18 consecutive days from 2026-08-01 to 2026-08-18:
   // - Aug 01..Aug 04: Raydium has candles ($1,000,000/day), Orca has NO candles yet (earliest candle is Aug 05).
   //   -> On Aug 01..Aug 04, Orca is "no data" (hasData: false, volumeUsd: null, sharePct: null),
-  //      allPoolsHaveData is false, and volume shares / leaders / events are NOT computed on those days.
-  // - Aug 05..Aug 11 (7 complete days): Raydium has $1,000,000/day; Orca's earliest candle is Aug 05 ($250,000),
+  //      poolsWithDataCount is 1 (Raydium has 100% share among the 1 pool with data that day),
+  //      and these 1-pool days do NOT count toward the >=2 pools leadership-change run.
+  // - Aug 05..Aug 11 (7 days with 2 pools with data): Raydium has $1,000,000/day; Orca's earliest candle is Aug 05 ($250,000),
   //   Orca has NO trade on Aug 06 (omitted by CoinGecko -> treated as 0 volume after earliest candle!),
-  //   and $250,000 on Aug 07..Aug 11. Raydium leads for 7 consecutive complete days (>= 5 days).
-  // - Aug 12..Aug 18 (7 complete days): Raydium drops to $50,000/day (7d avg on Aug 18 = $50k < 10% of $1M peak),
-  //   while Orca rises to $950,000/day for 7 consecutive complete days (triggering a sustained leader change on 2026-08-12).
+  //   and $250,000 on Aug 07..Aug 11. Raydium leads for 7 consecutive days with >= 2 pools with data (>= 5 days).
+  // - Aug 12..Aug 18 (7 days with 2 pools with data): Raydium drops to $50,000/day (7d avg on Aug 18 = $50k < 10% of $1M peak),
+  //   while Orca rises to $950,000/day for 7 consecutive days (triggering a sustained leader change on 2026-08-12).
   const dates = Array.from({ length: 18 }, (_, i) => {
     const day = String(i + 1).padStart(2, '0');
     return `2026-08-${day}`;
@@ -133,24 +134,29 @@ test('computeMigrationAnalytics treats days before earliest candle as unknown (n
 
   const result = computeMigrationAnalytics(tokenAddr, pools, NOW);
 
-  // a) Days before Orca's earliest candle (Aug 01..Aug 04) are "no data" (unknown), never 0 volume
+  // a) Days before Orca's earliest candle (Aug 01..Aug 04):
+  // - Orca is "no data" (unknown, volumeUsd: null, sharePct: null)
+  // - Raydium has data, so poolsWithDataCount === 1 and Raydium's share among pools with data that day is 100%
   const aug01 = result.days.find((d) => d.date === '2026-08-01');
   assert.ok(aug01);
   assert.equal(aug01.allPoolsHaveData, false);
-  assert.equal(aug01.leaderPoolAddress, null);
+  assert.equal(aug01.hasAnyPoolData, true);
+  assert.equal(aug01.poolsWithDataCount, 1);
+  assert.equal(aug01.leaderPoolAddress, POOL_RAYDIUM);
   const aug01Raydium = aug01.pools.find((p) => p.poolAddress === POOL_RAYDIUM);
   const aug01Orca = aug01.pools.find((p) => p.poolAddress === POOL_ORCA);
   assert.equal(aug01Raydium?.hasData, true);
   assert.equal(aug01Raydium?.volumeUsd, 1_000_000);
-  assert.equal(aug01Raydium?.sharePct, null);
+  assert.equal(aug01Raydium?.sharePct, 100);
   assert.equal(aug01Orca?.hasData, false);
   assert.equal(aug01Orca?.volumeUsd, null);
   assert.equal(aug01Orca?.sharePct, null);
 
-  // b) On Aug 05 (Orca's earliest candle), both pools have data -> shares are computed
+  // b) On Aug 05 (Orca's earliest candle), both pools have data (poolsWithDataCount === 2) -> shares are 80% / 20%
   const aug05 = result.days.find((d) => d.date === '2026-08-05');
   assert.ok(aug05);
   assert.equal(aug05.allPoolsHaveData, true);
+  assert.equal(aug05.poolsWithDataCount, 2);
   assert.equal(aug05.totalVolumeUsd, 1_250_000);
   assert.equal(
     aug05.pools.find((p) => p.poolAddress === POOL_RAYDIUM)?.sharePct,
@@ -165,12 +171,13 @@ test('computeMigrationAnalytics treats days before earliest candle as unknown (n
   const aug06 = result.days.find((d) => d.date === '2026-08-06');
   assert.ok(aug06);
   assert.equal(aug06.allPoolsHaveData, true);
+  assert.equal(aug06.poolsWithDataCount, 2);
   const aug06Orca = aug06.pools.find((p) => p.poolAddress === POOL_ORCA);
   assert.equal(aug06Orca?.hasData, true);
   assert.equal(aug06Orca?.volumeUsd, 0);
   assert.equal(aug06Orca?.sharePct, 0);
 
-  // d) On Aug 12, Orca starts its 5+ consecutive day leadership run
+  // d) On Aug 12, Orca starts its 5+ consecutive day leadership run (on days with >= 2 pools with data)
   const aug12 = result.days.find((d) => d.date === '2026-08-12');
   assert.ok(aug12);
   assert.equal(aug12.leaderPoolAddress, POOL_ORCA);
@@ -183,30 +190,42 @@ test('computeMigrationAnalytics treats days before earliest candle as unknown (n
     95,
   );
 
-  // e) Events are computed only on days where every tracked pool has data (from 2026-08-05 onward)
+  // e) New pool events on creation dates within the tracked window
   const newPoolEvents = result.events.filter((e) => e.type === 'new_pool');
-  assert.equal(newPoolEvents.length, 1);
-  assert.equal(newPoolEvents[0].date, '2026-08-05');
-  assert.equal(newPoolEvents[0].poolAddress, POOL_ORCA);
+  assert.equal(newPoolEvents.length, 2);
+  assert.equal(newPoolEvents[0].date, '2026-08-01');
+  assert.match(
+    newPoolEvents[0].description,
+    /New pool SOL \/ USDC on Raydium \(…YQo2\) launched on 1 Aug 2026/,
+  );
+  assert.equal(newPoolEvents[1].date, '2026-08-05');
+  assert.equal(newPoolEvents[1].poolAddress, POOL_ORCA);
+  assert.match(
+    newPoolEvents[1].description,
+    /New pool SOL \/ USDC on Orca \(…UJnm\) launched on 5 Aug 2026/,
+  );
 
-  // f) Sustained leader change on 2026-08-12 (first day of Orca's 7-day run after Raydium's 7-day run on complete days)
+  // f) Sustained leader change on 2026-08-12 (first day of Orca's 7-day run after Raydium's 7-day run on days with >=2 pools with data)
   const leaderEvents = result.events.filter((e) => e.type === 'leader_change');
   assert.equal(leaderEvents.length, 1);
   assert.equal(leaderEvents[0].date, '2026-08-12');
   assert.equal(result.hasSustainedLeaderChange, true);
   assert.match(
     leaderEvents[0].description,
-    /^Volume leadership moved from SOL \/ USDC on Raydium to SOL \/ USDC on Orca on 12 Aug 2026/,
+    /^Volume leadership moved from SOL \/ USDC on Raydium \(…YQo2\) to SOL \/ USDC on Orca \(…UJnm\) on 12 Aug 2026/,
   );
 
-  // g) "volume dried up" marker on 2026-08-18 when Raydium's 7d avg ($50,000) falls below 10% of peak ($1,000,000)
+  // g) "volume dried up" marker when Raydium's 7d avg falls below 10% of its $1,000,000 peak
   const driedUpEvents = result.events.filter(
     (e) => e.type === 'volume_dried_up',
   );
   assert.equal(driedUpEvents.length, 1);
   assert.equal(driedUpEvents[0].date, '2026-08-18');
   assert.equal(driedUpEvents[0].poolAddress, POOL_RAYDIUM);
-  assert.match(driedUpEvents[0].description, /Volume dried up in SOL \/ USDC/);
+  assert.match(
+    driedUpEvents[0].description,
+    /Volume dried up in SOL \/ USDC on Raydium \(…YQo2\) on 18 Aug 2026/,
+  );
   assert.doesNotMatch(driedUpEvents[0].description, /drained|rugged/i);
 });
 
@@ -409,7 +428,7 @@ test('computeMigrationAnalytics requires 5 consecutive days at >= $1,000 total v
   assert.equal(leaderChanges[0].date, '2026-06-10');
   assert.match(
     leaderChanges[0].description,
-    /^Volume leadership moved from ACT\/SOL on Meteora to ACT\/SOL on Raydium on 10 Jun 2026/,
+    /^Volume leadership moved from ACT\/SOL on Meteora \(…UJnm\) to ACT\/SOL on Raydium \(…YQo2\) on 10 Jun 2026/,
   );
 
   // Verify 12 most recent events slicing

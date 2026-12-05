@@ -317,18 +317,26 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
             onSelectDayIndex={setSelectedDayIndex}
           />
 
-          {/* Mandatory Gray = No Data Note & Historical Liquidity Disclaimer Note under the chart */}
+          {/* Mandatory Gray = No Data Note, Earlier Periods Fewer Pools Note & Historical Liquidity Disclaimer Note under the chart */}
           <div className="space-y-2">
-            <div
-              data-testid="migration-no-data-note"
-              className="flex items-center gap-2.5 rounded-lg border border-slate-800 bg-[#0B0F14] px-3.5 py-2.5 text-xs text-slate-200"
-            >
-              <span
-                className="h-3 w-3 shrink-0 rounded-sm bg-slate-600"
-                aria-hidden="true"
-              />
-              <p className="font-medium leading-relaxed">
-                Gray = no data from CoinGecko for that period, not zero volume.
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#0B0F14] px-3.5 py-2.5 text-xs text-slate-200">
+              <div
+                data-testid="migration-no-data-note"
+                className="flex items-center gap-2.5"
+              >
+                <span
+                  className="h-3 w-3 shrink-0 rounded-sm bg-slate-600"
+                  aria-hidden="true"
+                />
+                <p className="font-medium leading-relaxed">
+                  Gray = no data from CoinGecko for that period, not zero volume.
+                </p>
+              </div>
+              <p
+                data-testid="migration-fewer-pools-note"
+                className="font-medium text-slate-300"
+              >
+                Earlier periods include fewer pools.
               </p>
             </div>
 
@@ -389,20 +397,31 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
             className="space-y-3 rounded-xl border border-slate-800 bg-[#0B0F14] p-4"
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-800/80 pb-3">
-              <div className="flex flex-wrap items-baseline gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-slate-100">
                   Daily volume readout — {selectedDay.date}
                 </span>
-                {selectedDay.allPoolsHaveData && selectedDay.leaderPoolName ? (
+                <span
+                  data-testid="migration-day-pools-included"
+                  className="rounded border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-200 tabular-nums"
+                >
+                  {selectedDay.poolsWithDataCount ??
+                    selectedDay.pools.filter((p) => p.hasData).length}{' '}
+                  of {pools.length} pools included
+                </span>
+                {(selectedDay.poolsWithDataCount ??
+                  selectedDay.pools.filter((p) => p.hasData).length) > 0 &&
+                selectedDay.leaderPoolName ? (
                   <span className="font-mono text-xs text-emerald-300">
                     · Leader: {selectedDay.leaderPoolName} · {selectedDay.leaderDexName}
                     {selectedDay.leaderPoolAddress
                       ? ` · ${formatPoolAddressSuffix(selectedDay.leaderPoolAddress)}`
                       : ''}
                   </span>
-                ) : !selectedDay.allPoolsHaveData ? (
+                ) : (selectedDay.poolsWithDataCount ??
+                    selectedDay.pools.filter((p) => p.hasData).length) === 0 ? (
                   <span className="font-mono text-xs text-slate-400">
-                    · No data for one or more pools on this date (shares not computed)
+                    · No tracked pool has data on this date
                   </span>
                 ) : null}
               </div>
@@ -455,7 +474,7 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
                       {!hasData || volUsd === null ? (
                         <>
                           <div className="font-semibold text-slate-400">No data</div>
-                          <div className="text-[11px] text-slate-500">unknown</div>
+                          <div className="text-[11px] text-slate-500">not included</div>
                         </>
                       ) : sharePct === null ? (
                         <>
@@ -496,8 +515,8 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
               Up to 5 events in date order, always including every sustained leadership change (5
-              consecutive days at ≥$1,000/day) and significant new pools (≥$5,000 peak daily
-              volume and ≥5% 7-day average share).
+              consecutive days with ≥2 pools with data and ≥$1,000/day) and significant new pools
+              (≥$5,000 peak daily volume and ≥5% 7-day average share).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-400">
@@ -682,6 +701,14 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
           </div>
         )}
       </section>
+
+      <p
+        data-testid="tab-coingecko-attribution"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-400"
+      >
+        Data by CoinGecko API. Volume shares, sustained leadership changes, and key moments are
+        computed by this app from CoinGecko daily OHLCV candles.
+      </p>
     </div>
   );
 }
@@ -757,8 +784,8 @@ function StackedVolumeShareChart({
     return padTop + plotHeight - (clamped / 100) * plotHeight;
   };
 
-  // Compute cumulative percentage bands [lowerPct, upperPct] per day for visible pools
-  // only on days where every tracked pool has data (day.allPoolsHaveData === true).
+  // Compute cumulative percentage bands [lowerPct, upperPct] per day among the pools that have data that day.
+  // Use neutral gray ONLY for days when no tracked pool has data (poolsWithDataCount === 0).
   const bandsByPool = new Map<
     string,
     { dayIdx: number; lower: number; upper: number }[]
@@ -771,7 +798,9 @@ function StackedVolumeShareChart({
 
   for (let dayIdx = 0; dayIdx < days.length; dayIdx += 1) {
     const day = days[dayIdx];
-    if (!day.allPoolsHaveData) {
+    const poolsWithDataCount =
+      day.poolsWithDataCount ?? day.pools.filter((p) => p.hasData).length;
+    if (poolsWithDataCount === 0) {
       noDataDayIndices.push(dayIdx);
       continue;
     }
@@ -779,13 +808,15 @@ function StackedVolumeShareChart({
     let visibleTotalVol = 0;
     for (const pool of visiblePools) {
       const entry = day.pools.find((p) => p.poolAddress === pool.poolAddress);
-      visibleTotalVol += entry?.volumeUsd ?? 0;
+      if (entry?.hasData && entry.volumeUsd !== null) {
+        visibleTotalVol += entry.volumeUsd;
+      }
     }
 
     let cumulativePct = 0;
     for (const pool of visiblePools) {
       const entry = day.pools.find((p) => p.poolAddress === pool.poolAddress);
-      const vol = entry?.volumeUsd ?? 0;
+      const vol = entry?.hasData && entry.volumeUsd !== null ? entry.volumeUsd : 0;
       const share = visibleTotalVol > 0 ? (vol / visibleTotalVol) * 100 : 0;
       const lower = cumulativePct;
       const upper = Math.min(100, cumulativePct + share);
@@ -851,16 +882,21 @@ function StackedVolumeShareChart({
           );
         })}
 
-        {/* Neutral Gray "No Data" Bands for days before every tracked pool has returned candles */}
+        {/* Neutral Gray "No Data" Bands ONLY for days when no tracked pool has data */}
         {noDataDayIndices.length > 0 && (
           <g data-testid="migration-chart-no-data">
             {noDataDayIndices.map((dayIdx) => {
               const xLeft =
                 dayIdx === 0 ? padLeft : (getX(dayIdx - 1) + getX(dayIdx)) / 2;
+              const nextHasData =
+                dayIdx < days.length - 1 &&
+                (days[dayIdx + 1]?.poolsWithDataCount ??
+                  days[dayIdx + 1]?.pools.filter((p) => p.hasData).length ??
+                  0) > 0;
               const xRight =
                 dayIdx === days.length - 1
                   ? width - padRight
-                  : days[dayIdx + 1]?.allPoolsHaveData
+                  : nextHasData
                     ? getX(dayIdx + 1)
                     : (getX(dayIdx) + getX(dayIdx + 1)) / 2;
               return (
@@ -874,7 +910,7 @@ function StackedVolumeShareChart({
                   fillOpacity="0.55"
                 >
                   <title>
-                    {days[dayIdx]?.date}: No data from CoinGecko for one or more pools (not zero volume)
+                    {days[dayIdx]?.date}: No data from CoinGecko for any tracked pool (not zero volume)
                   </title>
                 </rect>
               );
@@ -882,7 +918,7 @@ function StackedVolumeShareChart({
           </g>
         )}
 
-        {/* Stacked Area Polygons (drawn only across days where every tracked pool has data) */}
+        {/* Stacked Area Polygons (drawn across all days where at least one tracked pool has data) */}
         {visiblePools.map((pool) => {
           const origIdx = pools.findIndex((p) => p.poolAddress === pool.poolAddress);
           const color = POOL_COLORS[Math.max(0, origIdx) % POOL_COLORS.length];

@@ -49,13 +49,15 @@ export interface MigrationDayPoolEntry {
   poolAddress: string;
   hasData: boolean;
   volumeUsd: number | null;
-  sharePct: number | null; // 0..100 when allPoolsHaveData is true, null when unknown/incomplete
+  sharePct: number | null; // 0..100 among pools that have data that day, null when pool has no data
 }
 
 export interface MigrationDayBreakdown {
   date: string; // YYYY-MM-DD
   timestamp: number;
   allPoolsHaveData: boolean;
+  hasAnyPoolData: boolean;
+  poolsWithDataCount: number;
   totalVolumeUsd: number;
   leaderPoolAddress: string | null;
   leaderPoolName: string | null;
@@ -163,6 +165,13 @@ export function formatMigrationHumanDate(dateStr: string): string {
   const month = MIGRATION_MONTHS_UTC[d.getUTCMonth()] ?? 'Jan';
   const year = d.getUTCFullYear();
   return `${day} ${month} ${year}`;
+}
+
+export function formatPoolAddressTail(poolAddress: string): string {
+  const trimmed = poolAddress.trim();
+  if (!trimmed) return '…';
+  const tail = trimmed.length <= 4 ? trimmed : trimmed.slice(-4);
+  return `…${tail}`;
 }
 
 function dateStringToEpochSec(dateStr: string): number {
@@ -275,7 +284,7 @@ export function computeMigrationAnalytics(
   // a) For each day:
   // - Before a pool's earliest returned candle -> "no data" (hasData: false, volumeUsd: null, sharePct: null)
   // - Missing days after a pool's earliest returned candle -> zero volume (hasData: true, volumeUsd: 0)
-  // - Compute volume shares and leader ONLY for days where every tracked pool has data (allPoolsHaveData === true)
+  // - Compute volume shares among the pools that have data that day (not only days where all pools have data)
   const days: MigrationDayBreakdown[] = [];
   for (const date of sortedDates) {
     const timestamp = dateStringToEpochSec(date);
@@ -285,6 +294,7 @@ export function computeMigrationAnalytics(
       date >= completeCoverageStartDate;
 
     let totalVolumeUsd = 0;
+    let poolsWithDataCount = 0;
     const rawPoolEntries: {
       pool: MigrationPoolSeries;
       hasData: boolean;
@@ -306,6 +316,7 @@ export function computeMigrationAnalytics(
         // Missing days after the earliest candle are treated as zero volume
         const vol = poolVolumeByDate.get(pool.poolAddress)?.get(date) ?? 0;
         totalVolumeUsd += vol;
+        poolsWithDataCount += 1;
         rawPoolEntries.push({
           pool,
           hasData: true,
@@ -314,8 +325,9 @@ export function computeMigrationAnalytics(
       }
     }
 
+    const hasAnyPoolData = poolsWithDataCount > 0;
     let leaderPool: MigrationPoolSeries | null = null;
-    if (allPoolsHaveData) {
+    if (hasAnyPoolData) {
       let maxVol = 0;
       for (const entry of rawPoolEntries) {
         if (entry.hasData && entry.volumeUsd !== null && entry.volumeUsd > maxVol) {
@@ -330,7 +342,7 @@ export function computeMigrationAnalytics(
       hasData: entry.hasData,
       volumeUsd: entry.volumeUsd,
       sharePct:
-        allPoolsHaveData && entry.hasData && entry.volumeUsd !== null
+        entry.hasData && entry.volumeUsd !== null
           ? totalVolumeUsd > 0
             ? Number(((entry.volumeUsd / totalVolumeUsd) * 100).toFixed(2))
             : 0
@@ -341,23 +353,25 @@ export function computeMigrationAnalytics(
       date,
       timestamp,
       allPoolsHaveData,
+      hasAnyPoolData,
+      poolsWithDataCount,
       totalVolumeUsd: Number(totalVolumeUsd.toFixed(2)),
-      leaderPoolAddress: allPoolsHaveData ? (leaderPool?.poolAddress ?? null) : null,
-      leaderPoolName: allPoolsHaveData ? (leaderPool?.poolName ?? null) : null,
-      leaderDexName: allPoolsHaveData ? (leaderPool?.dexName ?? null) : null,
+      leaderPoolAddress: hasAnyPoolData ? (leaderPool?.poolAddress ?? null) : null,
+      leaderPoolName: hasAnyPoolData ? (leaderPool?.poolName ?? null) : null,
+      leaderDexName: hasAnyPoolData ? (leaderPool?.dexName ?? null) : null,
       pools: dayPools,
     });
   }
 
-  // Only days where every tracked pool has data are eligible for volume shares, leadership changes, and events
-  const completeDays = days.filter((d) => d.allPoolsHaveData);
-  const completeDatesSet = new Set(completeDays.map((d) => d.date));
+  // Days where at least one pool has data
+  const daysWithData = days.filter((d) => d.poolsWithDataCount > 0);
+  const daysWithDataDatesSet = new Set(daysWithData.map((d) => d.date));
 
-  // Compute each pool's peak daily volume across complete-coverage days (and overall known days)
+  // Compute each pool's peak daily volume across all days where that pool has data
   const peakDailyVolumeByPool = new Map<string, number>();
   for (const pool of pools) {
     let peakDailyVol = 0;
-    for (const day of completeDays) {
+    for (const day of daysWithData) {
       const entry = day.pools.find((p) => p.poolAddress === pool.poolAddress);
       if (entry?.hasData && entry.volumeUsd !== null && entry.volumeUsd > peakDailyVol) {
         peakDailyVol = entry.volumeUsd;
@@ -366,7 +380,7 @@ export function computeMigrationAnalytics(
     peakDailyVolumeByPool.set(pool.poolAddress, peakDailyVol);
   }
 
-  // Compute 7-day average volume share before and after an event date across complete-coverage days.
+  // Compute 7-day average volume share before and after an event date across days with data.
   // For new pools, before = 0.
   function compute7dVolumeShareChange(
     poolAddress: string,
@@ -377,15 +391,15 @@ export function computeMigrationAnalytics(
     afterAvgPct: number;
     deltaPct: number;
   } {
-    if (completeDays.length === 0) {
+    if (daysWithData.length === 0) {
       return { beforeAvgPct: 0, afterAvgPct: 0, deltaPct: 0 };
     }
-    const dayIdx = completeDays.findIndex((d) => d.date === date);
+    const dayIdx = daysWithData.findIndex((d) => d.date === date);
     if (dayIdx === -1) {
       return { beforeAvgPct: 0, afterAvgPct: 0, deltaPct: 0 };
     }
 
-    const afterSlice = completeDays.slice(dayIdx, dayIdx + 7);
+    const afterSlice = daysWithData.slice(dayIdx, dayIdx + 7);
     const afterAvg =
       afterSlice.length > 0
         ? afterSlice.reduce(
@@ -398,7 +412,7 @@ export function computeMigrationAnalytics(
 
     let beforeAvg = 0;
     if (!isNewPool) {
-      const beforeSlice = completeDays.slice(Math.max(0, dayIdx - 7), dayIdx);
+      const beforeSlice = daysWithData.slice(Math.max(0, dayIdx - 7), dayIdx);
       beforeAvg =
         beforeSlice.length > 0
           ? beforeSlice.reduce(
@@ -418,12 +432,12 @@ export function computeMigrationAnalytics(
 
   const events: MigrationEvent[] = [];
 
-  // c) "new pool" markers on each pool's creation date (only on days where every tracked pool has data)
+  // c) "new pool" markers on each pool's creation date (when within the tracked date range)
   for (const pool of pools) {
     const createdDate =
       pool.createdDate ??
       (pool.dailySeries.length > 0 ? pool.dailySeries[0].date : null);
-    if (!createdDate || !completeDatesSet.has(createdDate)) continue;
+    if (!createdDate || !daysWithDataDatesSet.has(createdDate)) continue;
 
     const shareStats = compute7dVolumeShareChange(
       pool.poolAddress,
@@ -431,6 +445,7 @@ export function computeMigrationAnalytics(
       true,
     );
     const formattedDate = formatMigrationHumanDate(createdDate);
+    const poolTail = formatPoolAddressTail(pool.poolAddress);
 
     events.push({
       id: `new_pool_${pool.poolAddress}_${createdDate}`,
@@ -443,13 +458,13 @@ export function computeMigrationAnalytics(
       shareBefore7dPct: 0,
       shareAfter7dPct: shareStats.afterAvgPct,
       volumeShareChangePct: shareStats.deltaPct,
-      description: `New pool ${pool.poolName} launched on ${pool.dexName} on ${formattedDate} (7-day average volume share ${shareStats.afterAvgPct.toFixed(1)}%, Δ share +${shareStats.deltaPct.toFixed(1)}%).`,
+      description: `New pool ${pool.poolName} on ${pool.dexName} (${poolTail}) launched on ${formattedDate} (7-day average volume share ${shareStats.afterAvgPct.toFixed(1)}%, Δ share +${shareStats.deltaPct.toFixed(1)}%).`,
     });
   }
 
-  // b) Sustained leadership change (only on days where every tracked pool has data):
-  // For each complete-coverage day find the leading pool by volume (only days with total tracked volume >= $1,000).
-  // A pool becomes the sustained leader when it has led for 5 consecutive days.
+  // b) Sustained leadership change:
+  // Detect leadership changes on days with at least 2 pools with data (poolsWithDataCount >= 2)
+  // and total volume of at least $1,000, with the same 5-consecutive-day rule.
   // Report one event on the first day of that run whenever the sustained leader differs from the previous sustained leader.
   let sustainedLeader: {
     poolAddress: string;
@@ -465,9 +480,13 @@ export function computeMigrationAnalytics(
   let currentRunStartIdx = -1;
   let currentRunDays = 0;
 
-  for (let i = 0; i < completeDays.length; i += 1) {
-    const day = completeDays[i];
-    if (!day.leaderPoolAddress || day.totalVolumeUsd < MIN_LEADER_CHANGE_VOLUME_USD) {
+  for (let i = 0; i < days.length; i += 1) {
+    const day = days[i];
+    if (
+      day.poolsWithDataCount < 2 ||
+      !day.leaderPoolAddress ||
+      day.totalVolumeUsd < MIN_LEADER_CHANGE_VOLUME_USD
+    ) {
       currentRunLeader = null;
       currentRunStartIdx = -1;
       currentRunDays = 0;
@@ -492,7 +511,7 @@ export function computeMigrationAnalytics(
       if (!sustainedLeader) {
         sustainedLeader = currentRunLeader;
       } else if (sustainedLeader.poolAddress !== currentRunLeader.poolAddress) {
-        const firstDay = completeDays[currentRunStartIdx];
+        const firstDay = days[currentRunStartIdx];
         const shareStats = compute7dVolumeShareChange(
           currentRunLeader.poolAddress,
           firstDay.date,
@@ -500,6 +519,8 @@ export function computeMigrationAnalytics(
         );
         const formattedDate = formatMigrationHumanDate(firstDay.date);
         const sign = shareStats.deltaPct >= 0 ? '+' : '';
+        const fromTail = formatPoolAddressTail(sustainedLeader.poolAddress);
+        const toTail = formatPoolAddressTail(currentRunLeader.poolAddress);
 
         events.push({
           id: `leader_change_${firstDay.date}_${currentRunLeader.poolAddress}`,
@@ -515,7 +536,7 @@ export function computeMigrationAnalytics(
           shareBefore7dPct: shareStats.beforeAvgPct,
           shareAfter7dPct: shareStats.afterAvgPct,
           volumeShareChangePct: shareStats.deltaPct,
-          description: `Volume leadership moved from ${sustainedLeader.poolName} on ${sustainedLeader.dexName} to ${currentRunLeader.poolName} on ${currentRunLeader.dexName} on ${formattedDate} (7-day average share ${shareStats.beforeAvgPct.toFixed(1)}% → ${shareStats.afterAvgPct.toFixed(1)}%, Δ share ${sign}${shareStats.deltaPct.toFixed(1)}%).`,
+          description: `Volume leadership moved from ${sustainedLeader.poolName} on ${sustainedLeader.dexName} (${fromTail}) to ${currentRunLeader.poolName} on ${currentRunLeader.dexName} (${toTail}) on ${formattedDate} (7-day average share ${shareStats.beforeAvgPct.toFixed(1)}% → ${shareStats.afterAvgPct.toFixed(1)}%, Δ share ${sign}${shareStats.deltaPct.toFixed(1)}%).`,
         });
 
         sustainedLeader = currentRunLeader;
@@ -524,19 +545,24 @@ export function computeMigrationAnalytics(
   }
 
   // d) "volume dried up" markers when a pool's 7-day average volume falls below 10% of its own earlier peak
-  // Evaluated only on days where every tracked pool has data; ignores pools whose peak daily volume never reached $5,000.
+  // Evaluated across days where the pool has data; ignores pools whose peak daily volume never reached $5,000.
   for (const pool of trackedPoolsWithData) {
-    if (completeDays.length < 7) continue;
     const peakDailyVol = peakDailyVolumeByPool.get(pool.poolAddress) ?? 0;
     if (peakDailyVol < MIN_SIGNIFICANT_POOL_PEAK_VOLUME_USD) continue;
 
-    const firstActiveIdx = completeDays.findIndex((d) => {
+    const poolDaysWithData = days.filter((d) => {
+      const entry = d.pools.find((p) => p.poolAddress === pool.poolAddress);
+      return Boolean(entry?.hasData);
+    });
+    if (poolDaysWithData.length < 7) continue;
+
+    const firstActiveIdx = poolDaysWithData.findIndex((d) => {
       const entry = d.pools.find((p) => p.poolAddress === pool.poolAddress);
       return (entry?.volumeUsd ?? 0) > 0;
     });
     if (firstActiveIdx === -1) continue;
 
-    const activeDays = completeDays.slice(firstActiveIdx);
+    const activeDays = poolDaysWithData.slice(firstActiveIdx);
     if (activeDays.length < 7) continue;
 
     const activeVols = activeDays.map((d) => {
@@ -566,6 +592,7 @@ export function computeMigrationAnalytics(
         );
         const formattedDate = formatMigrationHumanDate(eventDate);
         const sign = shareStats.deltaPct >= 0 ? '+' : '';
+        const poolTail = formatPoolAddressTail(pool.poolAddress);
 
         events.push({
           id: `volume_dried_up_${pool.poolAddress}_${eventDate}`,
@@ -578,7 +605,7 @@ export function computeMigrationAnalytics(
           shareBefore7dPct: shareStats.beforeAvgPct,
           shareAfter7dPct: shareStats.afterAvgPct,
           volumeShareChangePct: shareStats.deltaPct,
-          description: `Volume dried up in ${pool.poolName} (${pool.dexName}) on ${formattedDate} (7-day average volume fell below 10% of its earlier peak; Δ share ${sign}${shareStats.deltaPct.toFixed(1)}%).`,
+          description: `Volume dried up in ${pool.poolName} on ${pool.dexName} (${poolTail}) on ${formattedDate} (7-day average volume fell below 10% of its earlier peak; Δ share ${sign}${shareStats.deltaPct.toFixed(1)}%).`,
         });
         currentlyDriedUp = true;
       } else if (earlierPeak7dAvg > 0 && avg7d >= 0.25 * earlierPeak7dAvg) {
@@ -598,9 +625,15 @@ export function computeMigrationAnalytics(
   // - Up to 5 events in date order
   // - Always including every sustained leadership change
   // - Only count a new-pool event as a key moment if its peak daily volume >= $5,000 AND its 7-day average share after creation is at least 5%.
-  const sustainedLeaderChangeEvents = events.filter(
-    (ev) => ev.type === 'leader_change',
-  );
+  const sustainedLeaderChangeEvents = events
+    .filter((ev) => ev.type === 'leader_change')
+    .sort(
+      (a, b) =>
+        Math.abs(b.volumeShareChangePct ?? 0) -
+          Math.abs(a.volumeShareChangePct ?? 0) ||
+        a.timestamp - b.timestamp ||
+        a.id.localeCompare(b.id),
+    );
   const qualifyingNewPoolEvents = events
     .filter(
       (ev) =>

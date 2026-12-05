@@ -623,6 +623,14 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
           </table>
         </div>
       </section>
+
+      <p
+        data-testid="tab-coingecko-attribution"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-400"
+      >
+        Data by CoinGecko API. Pool history and age calculations are computed by this app from
+        CoinGecko Solana on-chain OHLCV and pool records.
+      </p>
     </div>
   );
 }

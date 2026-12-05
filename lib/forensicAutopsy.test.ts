@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTOPSY_REPORT_FOOTER_LINE,
+  AUTOPSY_SHARE_X_MAX_CHARS,
+  buildAutopsyShareOnXText,
+  buildAutopsyShareOnXUrl,
+  buildAutopsyTokenStoryReport,
   buildEventEvidenceChecklist,
   buildRuleBasedAutopsySummary,
   computeAutopsyHistoryDays,
@@ -11,9 +16,11 @@ import {
   formatAutopsyPriceUsd,
   formatAutopsyUtcDateTime,
   formatEarliestKnownPoolAge,
+  formatShortSolanaAddress,
   generateGeminiAutopsySummary,
   MAX_AUTOPSY_EVENTS_PER_TYPE,
   sanitizeSummaryDatesAndPrices,
+  type TokenAutopsyPayload,
 } from './forensicAutopsy';
 import type { OhlcvCandlePoint, PoolOverviewItem } from './autopsy';
 import type { MigrationEvent } from './migration';
@@ -163,8 +170,9 @@ test('detectAutopsyEventsFromCandles detects hourly crash (>=30% drop from 24h p
   assert.equal(formatEarliestKnownPoolAge(0.5), '12 hours old');
 });
 
-test('buildEventEvidenceChecklist checks ±48h and marks "New pools created (±48h)" as "Not informative" with expected note when earliest pool is under 3 days old', () => {
+test('buildEventEvidenceChecklist separates base-token new pools ("new pools of this token") from quote-token paired pools ("new pools of other tokens paired with this token"), only allows base-token pools to trigger "Found", and marks quote-paired pools "Not informative" on a separate line', () => {
   const eventTs = BASE_TS;
+  const inspectedToken = 'TokenMint1111111111111111111111111111111111';
   const oldEarliestPool: PoolOverviewItem = {
     poolAddress: 'OldPool000000000000000000000000000000000000',
     poolName: 'TOKEN / USDC',
@@ -175,10 +183,10 @@ test('buildEventEvidenceChecklist checks ±48h and marks "New pools created (±4
     volume24hUsd: 800_000,
     priceUsd: 1.2,
     priceChange24hPct: 0,
-    baseTokenAddress: 'TokenMint1111111111111111111111111111111111',
+    baseTokenAddress: inspectedToken,
     quoteTokenAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   };
-  const recentPoolWithin48h: PoolOverviewItem = {
+  const recentBaseTokenPoolWithin48h: PoolOverviewItem = {
     poolAddress: 'PoolNew111111111111111111111111111111111111',
     poolName: 'TOKEN / SOL',
     dexId: 'raydium',
@@ -188,8 +196,34 @@ test('buildEventEvidenceChecklist checks ±48h and marks "New pools created (±4
     volume24hUsd: 450_000,
     priceUsd: 1.2,
     priceChange24hPct: 0,
-    baseTokenAddress: 'TokenMint1111111111111111111111111111111111',
+    baseTokenAddress: inspectedToken,
     quoteTokenAddress: 'So11111111111111111111111111111111111111112',
+  };
+  const recentQuotePairedPool1: PoolOverviewItem = {
+    poolAddress: 'LaunchpadPool111111111111111111111111111111',
+    poolName: 'MEME1 / TOKEN',
+    dexId: 'raydium',
+    dexName: 'Raydium',
+    poolCreatedAt: new Date((eventTs - 6 * HOUR) * 1000).toISOString(),
+    liquidityUsd: 25_000,
+    volume24hUsd: 80_000,
+    priceUsd: 0.01,
+    priceChange24hPct: 0,
+    baseTokenAddress: 'OtherMemeMint11111111111111111111111111111',
+    quoteTokenAddress: inspectedToken,
+  };
+  const recentQuotePairedPool2: PoolOverviewItem = {
+    poolAddress: 'LaunchpadPool222222222222222222222222222222',
+    poolName: 'MEME2 / TOKEN',
+    dexId: 'meteora',
+    dexName: 'Meteora',
+    poolCreatedAt: new Date((eventTs + 4 * HOUR) * 1000).toISOString(),
+    liquidityUsd: 18_000,
+    volume24hUsd: 40_000,
+    priceUsd: 0.02,
+    priceChange24hPct: 0,
+    baseTokenAddress: 'OtherMemeMint22222222222222222222222222222',
+    quoteTokenAddress: inspectedToken,
   };
 
   const migrationEvents: MigrationEvent[] = [
@@ -197,45 +231,79 @@ test('buildEventEvidenceChecklist checks ±48h and marks "New pools created (±4
       id: 'leader-1',
       type: 'leader_change',
       timestamp: eventTs - 24 * HOUR,
-      isoDate: '2026-10-08',
+      date: '2026-10-08',
       poolAddress: 'PoolNew111111111111111111111111111111111111',
       poolName: 'TOKEN / SOL',
       dexName: 'Orca',
-      previousLeaderPoolAddress: 'OldPool111111111111111111111111111111111111',
-      previousLeaderPoolName: 'TOKEN / SOL',
-      previousLeaderDexName: 'Raydium',
+      fromPoolAddress: 'OldPool111111111111111111111111111111111111',
+      fromPoolName: 'TOKEN / SOL',
+      fromDexName: 'Raydium',
       description: 'Volume leadership moved from Raydium to Orca on 2026-10-08.',
     },
   ];
 
-  // Case 1: Token's earliest pool is 30 days old (>= 3 days) -> "New pools created (±48h)" is "Found"
+  // Case 1: Only quote-paired pools created within ±48h (where inspectedToken is quote token):
+  // -> "New pools created (±48h)" MUST be "Not found" (cannot become "Found"),
+  // -> pairedPoolsLine has exact text and status "Not informative"
+  const quoteOnlyChecklist = buildEventEvidenceChecklist(
+    eventTs,
+    [oldEarliestPool, recentQuotePairedPool1, recentQuotePairedPool2],
+    'ok',
+    [],
+    'ok',
+    [],
+    'ok',
+    undefined,
+    { nowMs: eventTs * 1000, tokenAddress: inspectedToken },
+  );
+  assert.equal(quoteOnlyChecklist[0].label, 'New pools created (±48h)');
+  assert.equal(
+    quoteOnlyChecklist[0].status,
+    'Not found',
+    'Pools where inspected token is quote token must never make New pools created (±48h) Found',
+  );
+  assert.ok(quoteOnlyChecklist[0].pairedPoolsLine);
+  assert.equal(quoteOnlyChecklist[0].pairedPoolsLine.count, 2);
+  assert.equal(quoteOnlyChecklist[0].pairedPoolsLine.status, 'Not informative');
+  assert.equal(
+    quoteOnlyChecklist[0].pairedPoolsLine.text,
+    '2 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event',
+  );
+
+  // Case 2: Base-token pool created within ±48h (and quote-paired pool also present) for established token (>= 3 days old):
+  // -> "New pools created (±48h)" is "Found" for the base-token pool, plus pairedPoolsLine is "Not informative"
   const establishedChecklist = buildEventEvidenceChecklist(
     eventTs,
-    [oldEarliestPool, recentPoolWithin48h],
+    [oldEarliestPool, recentBaseTokenPoolWithin48h, recentQuotePairedPool1],
     'ok',
     migrationEvents,
     'ok',
     [],
     'unavailable',
     undefined,
-    { nowMs: eventTs * 1000 },
+    { nowMs: eventTs * 1000, tokenAddress: inspectedToken },
   );
   assert.equal(establishedChecklist[0].label, 'New pools created (±48h)');
   assert.equal(establishedChecklist[0].status, 'Found');
+  assert.match(establishedChecklist[0].detail, /1 new pool of this token created within 48 hours/);
+  assert.equal(
+    establishedChecklist[0].pairedPoolsLine?.text,
+    '1 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event',
+  );
   assert.equal(establishedChecklist[1].status, 'Found');
   assert.equal(establishedChecklist[2].status, 'Unavailable');
 
-  // Case 2: Token's earliest pool is only 0.5 days old (< 3 days) -> status is "Not informative" with required note
+  // Case 3: Token's earliest pool is only 0.5 days old (< 3 days) -> status is "Not informative" with required note
   const veryNewTokenChecklist = buildEventEvidenceChecklist(
     eventTs,
-    [recentPoolWithin48h],
+    [recentBaseTokenPoolWithin48h],
     'ok',
     [],
     'ok',
     [],
     'ok',
     undefined,
-    { nowMs: eventTs * 1000 },
+    { nowMs: eventTs * 1000, tokenAddress: inspectedToken },
   );
   assert.equal(veryNewTokenChecklist[0].label, 'New pools created (±48h)');
   assert.equal(veryNewTokenChecklist[0].status, 'Not informative');
@@ -402,7 +470,7 @@ test('computePatternAndStatus classifies Sharp pump then collapse (within 7d), V
   );
 });
 
-test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAutopsySummary formats times as "3 Dec 18:00 UTC" and readable prices', async () => {
+test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAutopsySummary uses "Price: <pattern>" and "Volume: <status>", formats times as "3 Dec 18:00 UTC" and readable prices, and distinguishes quote-paired pools as Not informative', async () => {
   assert.equal(containsForbiddenAutopsyWords('This looks like a rug pull.'), true);
   assert.equal(containsForbiddenAutopsyWords('Possible scam or fraud detected.'), true);
   assert.equal(containsForbiddenAutopsyWords('An insider wallet sold tokens.'), true);
@@ -426,7 +494,19 @@ test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAu
         volumeMultiple: 12.4,
         severityScore: 88,
         title: 'Volume spike',
-        evidenceChecklist: [],
+        evidenceChecklist: [
+          {
+            id: 'new_pools',
+            label: 'New pools created (±48h)',
+            status: 'Not found',
+            detail: 'No new pools of this token were created within 48 hours of this event.',
+            pairedPoolsLine: {
+              count: 3,
+              text: '3 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event',
+              status: 'Not informative',
+            },
+          },
+        ],
         zoomWindow: {
           timeframe: 'hour',
           eventTimestamp: eventTs,
@@ -439,9 +519,23 @@ test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAu
   });
 
   assert.equal(containsForbiddenAutopsyWords(ruleText), false);
+  assert.ok(
+    ruleText.includes('Price: Sharp pump then collapse'),
+    'Expected summary to include "Price: <pattern>"',
+  );
+  assert.ok(
+    ruleText.includes('Volume: Declining'),
+    'Expected summary to include "Volume: <status>"',
+  );
   assert.ok(ruleText.includes('3 Dec 18:00 UTC'), 'Expected summary to format time as "3 Dec 18:00 UTC"');
   assert.ok(ruleText.includes('$0.00000214'), 'Expected summary to use readable decimal price');
   assert.ok(!ruleText.includes('e-6'), 'Expected summary not to contain scientific notation');
+  assert.ok(
+    ruleText.includes(
+      '3 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event, marked Not informative',
+    ),
+    'Expected sentence 3 to explain quote-paired pools as Not informative rather than Found',
+  );
 
   const fallbackSummary = await generateGeminiAutopsySummary(
     {
@@ -576,3 +670,432 @@ test('fetchTokenAutopsy passes token=<tokenAddress> when inspected token is quot
     );
   }
 });
+
+test('buildAutopsyTokenStoryReport formats plain-text Token Story with only computed values, omits Not found/Unavailable/Not informative evidence items, conditionally includes key moments and Concentrated holdings, ends with exact footer line, and contains no forbidden words', () => {
+  const samplePools: PoolOverviewItem[] = [
+    {
+      poolAddress: '58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2',
+      poolName: 'BONK / SOL',
+      dexId: 'raydium',
+      dexName: 'Raydium',
+      poolCreatedAt: '2026-01-01T00:00:00Z',
+      liquidityUsd: 1_250_000,
+      volume24hUsd: 890_000,
+      priceUsd: 0.000024,
+      priceChange24hPct: 4.5,
+      baseTokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+      quoteTokenAddress: 'So11111111111111111111111111111111111111112',
+    },
+    {
+      poolAddress: 'vR88oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLY1',
+      poolName: 'BONK / USDC',
+      dexId: 'orca',
+      dexName: 'Orca',
+      poolCreatedAt: '2026-01-15T00:00:00Z',
+      liquidityUsd: 640_000,
+      volume24hUsd: 410_000,
+      priceUsd: 0.000024,
+      priceChange24hPct: 4.2,
+      baseTokenAddress: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+      quoteTokenAddress: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+    },
+  ];
+
+  const sampleKeyMoments: MigrationEvent[] = [
+    {
+      id: 'km_1',
+      type: 'leader_change',
+      date: '2026-06-08',
+      timestamp: Date.parse('2026-06-08T00:00:00Z') / 1000,
+      poolAddress: samplePools[0].poolAddress,
+      poolName: 'BONK / SOL',
+      dexName: 'Raydium',
+      fromPoolAddress: samplePools[1].poolAddress,
+      fromPoolName: 'BONK / USDC',
+      fromDexName: 'Orca',
+      shareBefore7dPct: 32.0,
+      shareAfter7dPct: 68.5,
+      volumeShareChangePct: 36.5,
+      description:
+        'Volume leadership moved from BONK / USDC on Orca (…hLY1) to BONK / SOL on Raydium (…YQo2) on 8 Jun 2026 (7-day average share 32.0% -> 68.5%, Δ share +36.5%).',
+    },
+    {
+      id: 'km_2',
+      type: 'new_pool',
+      date: '2026-07-01',
+      timestamp: Date.parse('2026-07-01T00:00:00Z') / 1000,
+      poolAddress: samplePools[1].poolAddress,
+      poolName: 'BONK / USDC',
+      dexName: 'Orca',
+      shareBefore7dPct: 0,
+      shareAfter7dPct: 14.2,
+      volumeShareChangePct: 14.2,
+      description:
+        'New pool BONK / USDC on Orca (…hLY1) launched on 1 Jul 2026 (7-day average volume share 14.2%, Δ share +14.2%).',
+    },
+    {
+      id: 'km_3',
+      type: 'leader_change',
+      date: '2026-08-15',
+      timestamp: Date.parse('2026-08-15T00:00:00Z') / 1000,
+      poolAddress: samplePools[1].poolAddress,
+      poolName: 'BONK / USDC',
+      dexName: 'Orca',
+      fromPoolAddress: samplePools[0].poolAddress,
+      fromPoolName: 'BONK / SOL',
+      fromDexName: 'Raydium',
+      shareBefore7dPct: 18.0,
+      shareAfter7dPct: 72.4,
+      volumeShareChangePct: 54.4,
+      description:
+        'Volume leadership moved from BONK / SOL on Raydium (…YQo2) to BONK / USDC on Orca (…hLY1) on 15 Aug 2026 (7-day average share 18.0% -> 72.4%, Δ share +54.4%).',
+    },
+    {
+      id: 'km_4',
+      type: 'leader_change',
+      date: '2026-09-20',
+      timestamp: Date.parse('2026-09-20T00:00:00Z') / 1000,
+      poolAddress: samplePools[0].poolAddress,
+      poolName: 'BONK / SOL',
+      dexName: 'Raydium',
+      fromPoolAddress: samplePools[1].poolAddress,
+      fromPoolName: 'BONK / USDC',
+      fromDexName: 'Orca',
+      shareBefore7dPct: 20.0,
+      shareAfter7dPct: 81.2,
+      volumeShareChangePct: 61.2,
+      description:
+        'Volume leadership moved from BONK / USDC on Orca (…hLY1) to BONK / SOL on Raydium (…YQo2) on 20 Sep 2026 (7-day average share 20.0% -> 81.2%, Δ share +61.2%).',
+    },
+  ];
+
+  const sampleAutopsy: TokenAutopsyPayload = {
+    address: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+    tokenName: 'Bonk',
+    tokenSymbol: 'Bonk',
+    coingeckoCoinId: 'bonk',
+    poolAddress: samplePools[0].poolAddress,
+    poolName: 'BONK / SOL',
+    dexName: 'Raydium',
+    isQuoteToken: false,
+    availablePools: samplePools,
+    historyDays: 180,
+    earliestPoolAgeDays: 1430.1,
+    patternLabel: 'Volume spikes, price range-bound',
+    patternTriggerText:
+      'Max volume spike 6.4x median (≥5x); window price range 1.45x ($0.000018 – $0.000026, ≤2.00x).',
+    poolStatus: 'Rising',
+    statusTriggerText:
+      'Last 7-day average volume is 172.4% of the previous 30-day average (≥150% rising threshold; 84.0% of peak 7-day average).',
+    keyMoments: sampleKeyMoments,
+    holdersCount: 1015142,
+    top10ConcentrationPct: 40.78,
+    events: [
+      {
+        id: 'ev_1',
+        type: 'volume_spike',
+        timeframe: 'day',
+        timestamp: Date.parse('2026-12-03T18:00:00Z') / 1000,
+        isoDate: '2026-12-03T18:00:00Z',
+        priceBefore: 0.00002,
+        priceAfter: 0.000024,
+        pctChange: 20.0,
+        volumeMultiple: 6.4,
+        severityScore: 78,
+        title: 'Daily volume spiked to 6.4x trailing median (+20.0% price move)',
+        evidenceChecklist: [
+          {
+            id: 'new_pools',
+            label: 'New pools created (±48h)',
+            status: 'Not found',
+            detail: 'No new pools of this token were created within 48 hours of this event.',
+            pairedPoolsLine: {
+              count: 2,
+              text: '2 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event',
+              status: 'Not informative',
+            },
+          },
+          {
+            id: 'leader_change',
+            label: 'Volume leader change between pools (±48h)',
+            status: 'Found',
+            detail:
+              'Volume leadership moved from BONK / USDC on Orca (…hLY1) to BONK / SOL on Raydium (…YQo2) on 3 Dec 2026.',
+          },
+          {
+            id: 'news',
+            label: 'CoinGecko news items published (±48h)',
+            status: 'Unavailable',
+            detail: 'CoinGecko news feed is unavailable for this token.',
+          },
+        ],
+        zoomWindow: {
+          timeframe: 'hour',
+          eventTimestamp: Date.parse('2026-12-03T18:00:00Z') / 1000,
+          windowStartTimestamp: Date.parse('2026-12-02T18:00:00Z') / 1000,
+          windowEndTimestamp: Date.parse('2026-12-04T18:00:00Z') / 1000,
+          candles: [],
+        },
+      },
+      {
+        id: 'ev_2',
+        type: 'crash',
+        timeframe: 'hour',
+        timestamp: Date.parse('2026-11-20T12:00:00Z') / 1000,
+        isoDate: '2026-11-20T12:00:00Z',
+        priceBefore: 0.00003,
+        priceAfter: 0.000019,
+        pctChange: -36.7,
+        volumeMultiple: 4.1,
+        severityScore: 68,
+        title: 'Price dropped 36.7% from 24h rolling peak',
+        evidenceChecklist: [
+          {
+            id: 'new_pools',
+            label: 'New pools created (±48h)',
+            status: 'Not informative',
+            detail: 'Token is very new, so new pools are expected.',
+          },
+          {
+            id: 'leader_change',
+            label: 'Volume leader change between pools (±48h)',
+            status: 'Not found',
+            detail: 'No volume leadership change between pools occurred within 48 hours of this event.',
+          },
+          {
+            id: 'news',
+            label: 'CoinGecko news items published (±48h)',
+            status: 'Not found',
+            detail: 'No CoinGecko news articles for this token were published within 48 hours of this event.',
+          },
+        ],
+        zoomWindow: {
+          timeframe: 'hour',
+          eventTimestamp: Date.parse('2026-11-20T12:00:00Z') / 1000,
+          windowStartTimestamp: Date.parse('2026-11-19T12:00:00Z') / 1000,
+          windowEndTimestamp: Date.parse('2026-11-21T12:00:00Z') / 1000,
+          candles: [],
+        },
+      },
+      {
+        id: 'ev_3_ignored_in_top_2',
+        type: 'pump',
+        timeframe: 'hour',
+        timestamp: Date.parse('2026-10-10T09:00:00Z') / 1000,
+        isoDate: '2026-10-10T09:00:00Z',
+        priceBefore: 0.00001,
+        priceAfter: 0.000016,
+        pctChange: 60.0,
+        volumeMultiple: 5.5,
+        severityScore: 61,
+        title: 'Price rose +60.0% within 24h',
+        evidenceChecklist: [],
+        zoomWindow: {
+          timeframe: 'hour',
+          eventTimestamp: Date.parse('2026-10-10T09:00:00Z') / 1000,
+          windowStartTimestamp: Date.parse('2026-10-09T09:00:00Z') / 1000,
+          windowEndTimestamp: Date.parse('2026-10-11T09:00:00Z') / 1000,
+          candles: [],
+        },
+      },
+    ],
+    summary: {
+      text: 'Summary text.',
+      source: 'rule_based',
+      ruleBasedText: 'Summary text.',
+    },
+    signals: {
+      pools: 'ok',
+      dailyOhlcv: 'ok',
+      hourlyOhlcv: 'ok',
+      migration: 'ok',
+      news: 'unavailable',
+    },
+    fetchedAt: '2026-12-05T00:00:00Z',
+  };
+
+  assert.equal(
+    formatShortSolanaAddress('DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263'),
+    'DezX…B263',
+  );
+
+  const reportWithConcentration = buildAutopsyTokenStoryReport(sampleAutopsy, {
+    pools: samplePools,
+    concentrationFlag: {
+      flagged: true,
+      detailText:
+        'Largest non-labeled wallet holds 28.4% of supply and the top 5 hold 64.2% of supply.',
+      noteText:
+        'A large wallet may be a treasury, vesting or custody account; this app cannot tell.',
+    },
+  });
+
+  // 1. Header: real uppercase symbol ("Bonk (BONK)") and "Earliest known pool (among the top 20 by volume): 3.9 years old"
+  assert.ok(reportWithConcentration.includes('Token Story: Bonk (BONK)'));
+  assert.ok(reportWithConcentration.includes('Address: DezX…B263'));
+  assert.ok(
+    reportWithConcentration.includes(
+      'Earliest known pool (among the top 20 by volume): 3.9 years old',
+    ),
+  );
+  assert.ok(reportWithConcentration.includes('Pools & DEXes: 2 pools across 2 DEXes'));
+
+  // 2. Pool analyzed line appears before Price and Volume lines and states Price and Volume refer to this pool
+  const poolAnalyzedLine =
+    'Pool analyzed: BONK / SOL on Raydium (…YQo2); data window: 180 days. Price and Volume refer to this pool.';
+  const priceLine =
+    'Price: Volume spikes, price range-bound (Max volume spike 6.4x median (≥5x); window price range 1.45x ($0.000018 – $0.000026, ≤2.00x).)';
+  const volumeLine =
+    'Volume: Rising (Last 7-day average volume is 172.4% of the previous 30-day average (≥150% rising threshold; 84.0% of peak 7-day average).)';
+  assert.ok(reportWithConcentration.includes(poolAnalyzedLine));
+  assert.ok(reportWithConcentration.includes(priceLine));
+  assert.ok(reportWithConcentration.includes(volumeLine));
+  assert.ok(
+    reportWithConcentration.indexOf(poolAnalyzedLine) <
+      reportWithConcentration.indexOf(priceLine),
+  );
+
+  // 3. Key migration moments: chooses the 3 with the largest Δ share (+61.2%, +54.4%, +36.5%; dropping +14.2%), listed in date order (8 Jun -> 15 Aug -> 20 Sep)
+  assert.ok(reportWithConcentration.includes('Key migration moments:'));
+  const idxJun8 = reportWithConcentration.indexOf('on 8 Jun 2026');
+  const idxAug15 = reportWithConcentration.indexOf('on 15 Aug 2026');
+  const idxSep20 = reportWithConcentration.indexOf('on 20 Sep 2026');
+  assert.ok(idxJun8 !== -1 && idxAug15 !== -1 && idxSep20 !== -1);
+  assert.ok(idxJun8 < idxAug15 && idxAug15 < idxSep20);
+  assert.ok(!reportWithConcentration.includes('launched on 1 Jul 2026'));
+
+  // 4. Holders (snapshot) line
+  assert.ok(
+    reportWithConcentration.includes(
+      'Holders (snapshot): top 10 wallets hold 40.8% of supply; 1,015,142 total holders. Top holders may include pool or exchange accounts.',
+    ),
+  );
+
+  assert.ok(
+    reportWithConcentration.includes(
+      'Concentrated holdings: Largest non-labeled wallet holds 28.4% of supply and the top 5 hold 64.2% of supply. A large wallet may be a treasury, vesting or custody account; this app cannot tell.',
+    ),
+  );
+
+  // 5. Top 2 detected events included with "(app-computed score)" after "severity N/100", 3rd event excluded
+  assert.ok(
+    reportWithConcentration.includes(
+      '1. Volume spike on 3 Dec 18:00 UTC: $0.00002 -> $0.000024 (+20.0%, 6.40x volume multiple, severity 78/100 (app-computed score))',
+    ),
+  );
+  assert.ok(
+    reportWithConcentration.includes(
+      '2. Crash on 20 Nov 12:00 UTC: $0.00003 -> $0.000019 (-36.7%, 4.10x volume multiple, severity 68/100 (app-computed score))',
+    ),
+  );
+  assert.ok(!reportWithConcentration.includes('10 Oct 09:00 UTC'));
+
+  // Found evidence item is included with (…XXXX) pool tails, while Not found, Unavailable, and Not informative items are excluded
+  assert.ok(
+    reportWithConcentration.includes(
+      'Evidence (Volume leader change between pools (±48h)): Volume leadership moved from BONK / USDC on Orca (…hLY1) to BONK / SOL on Raydium (…YQo2) on 3 Dec 2026.',
+    ),
+  );
+  assert.ok(!reportWithConcentration.includes('No new pools of this token were created'));
+  assert.ok(!reportWithConcentration.includes('CoinGecko news feed is unavailable'));
+  assert.ok(!reportWithConcentration.includes('Token is very new, so new pools are expected'));
+  assert.ok(!reportWithConcentration.includes('2 new pools of other tokens were paired'));
+
+  // Ends with exact required footer line and contains no forbidden words
+  assert.ok(reportWithConcentration.endsWith(AUTOPSY_REPORT_FOOTER_LINE));
+  assert.equal(containsForbiddenAutopsyWords(reportWithConcentration), false);
+
+  // When keyMoments is empty and concentrationFlag.flagged is false, omit both sections
+  const reportWithoutKeyMomentsOrConcentration = buildAutopsyTokenStoryReport(
+    { ...sampleAutopsy, keyMoments: [] },
+    {
+      pools: samplePools,
+      keyMoments: [],
+      concentrationFlag: {
+        flagged: false,
+        detailText: 'Largest non-labeled wallet holds 8.0% of supply.',
+        noteText:
+          'A large wallet may be a treasury, vesting or custody account; this app cannot tell.',
+      },
+    },
+  );
+  assert.ok(!reportWithoutKeyMomentsOrConcentration.includes('Key migration moments:'));
+  assert.ok(!reportWithoutKeyMomentsOrConcentration.includes('Concentrated holdings:'));
+  assert.ok(reportWithoutKeyMomentsOrConcentration.endsWith(AUTOPSY_REPORT_FOOTER_LINE));
+});
+
+test('buildAutopsyShareOnXText and buildAutopsyShareOnXUrl stay strictly under 270 characters and include token name, one key finding with computed numbers, current page URL, and @coingecko_api @superteam', () => {
+  const sampleAutopsy: TokenAutopsyPayload = {
+    address: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
+    tokenName: 'Bonk',
+    tokenSymbol: 'BONK',
+    coingeckoCoinId: 'bonk',
+    poolAddress: '58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2',
+    poolName: 'BONK / SOL',
+    dexName: 'Raydium',
+    isQuoteToken: false,
+    availablePools: [],
+    historyDays: 180,
+    earliestPoolAgeDays: 340,
+    patternLabel: 'Volume spikes, price range-bound',
+    patternTriggerText: 'Max volume spike 6.4x median.',
+    poolStatus: 'Rising',
+    statusTriggerText: 'Last 7-day average volume is 172.4% of the previous 30-day average.',
+    keyMoments: [],
+    events: [
+      {
+        id: 'ev_1',
+        type: 'volume_spike',
+        timeframe: 'day',
+        timestamp: Date.parse('2026-12-03T18:00:00Z') / 1000,
+        isoDate: '2026-12-03T18:00:00Z',
+        priceBefore: 0.00002,
+        priceAfter: 0.000024,
+        pctChange: 20.0,
+        volumeMultiple: 6.4,
+        severityScore: 78,
+        title: 'Daily volume spiked to 6.4x trailing median',
+        evidenceChecklist: [],
+        zoomWindow: {
+          timeframe: 'hour',
+          eventTimestamp: Date.parse('2026-12-03T18:00:00Z') / 1000,
+          windowStartTimestamp: Date.parse('2026-12-02T18:00:00Z') / 1000,
+          windowEndTimestamp: Date.parse('2026-12-04T18:00:00Z') / 1000,
+          candles: [],
+        },
+      },
+    ],
+    summary: {
+      text: 'Summary text.',
+      source: 'rule_based',
+      ruleBasedText: 'Summary text.',
+    },
+    signals: {
+      pools: 'ok',
+      dailyOhlcv: 'ok',
+      hourlyOhlcv: 'ok',
+      migration: 'ok',
+      news: 'unavailable',
+    },
+    fetchedAt: '2026-12-05T00:00:00Z',
+  };
+
+  const pageUrl = 'https://pool-autopsy.example.com/?token=DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+  const shareText = buildAutopsyShareOnXText(sampleAutopsy, { pageUrl });
+
+  assert.ok(
+    shareText.length < AUTOPSY_SHARE_X_MAX_CHARS,
+    `Expected X post length (${shareText.length}) to be strictly under ${AUTOPSY_SHARE_X_MAX_CHARS}`,
+  );
+  assert.ok(shareText.includes('Bonk (BONK)'));
+  assert.ok(shareText.includes('+20.0%'));
+  assert.ok(shareText.includes('6.4x vol'));
+  assert.ok(shareText.includes(pageUrl));
+  assert.ok(shareText.includes('@coingecko_api @superteam'));
+  assert.equal(containsForbiddenAutopsyWords(shareText), false);
+
+  const shareUrl = buildAutopsyShareOnXUrl(sampleAutopsy, { pageUrl });
+  assert.ok(shareUrl.startsWith('https://x.com/intent/tweet?text='));
+  assert.ok(decodeURIComponent(shareUrl).includes('@coingecko_api @superteam'));
+});
+

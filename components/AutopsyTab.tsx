@@ -4,19 +4,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Flame,
   HelpCircle,
   Loader2,
   Microscope,
   MinusCircle,
   RefreshCw,
+  Share2,
   TrendingDown,
   TrendingUp,
   VolumeX,
 } from 'lucide-react';
 import type { TokenOverviewPayload } from '@/lib/autopsy';
 import {
+  buildAutopsyShareOnXUrl,
+  buildAutopsyTokenStoryReport,
   formatAutopsyPriceUsd,
   formatAutopsyUtcDateTime,
   formatEarliestKnownPoolAge,
@@ -574,7 +579,9 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
   });
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [isRetryingSummary, setIsRetryingSummary] = useState<boolean>(false);
+  const [reportCopied, setReportCopied] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -603,6 +610,9 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
     return () => {
       active = false;
       controller.abort();
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
     };
   }, [overview.address, effectivePoolAddress, activeRequestKey]);
 
@@ -700,6 +710,59 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
   const selectedEvent =
     data.events.find((ev) => ev.id === selectedEventId) ?? data.events[0] ?? null;
 
+  const tokenStoryReportText = buildAutopsyTokenStoryReport(data, {
+    tokenName: overview.tokenInfo.name,
+    tokenSymbol: overview.tokenInfo.symbol,
+    pools: overview.pools,
+    holdersCount: overview.tokenInfo.holdersCount,
+    top10ConcentrationPct: overview.tokenInfo.top10ConcentrationPct,
+    concentrationFlag: overview.quickVerdict.concentrationFlag,
+  });
+
+  const currentPageUrl =
+    typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : 'http://localhost:3000';
+
+  const shareOnXUrl = buildAutopsyShareOnXUrl(data, {
+    tokenName: overview.tokenInfo.name,
+    tokenSymbol: overview.tokenInfo.symbol,
+    pageUrl: currentPageUrl,
+  });
+
+  const handleCopyReport = async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(tokenStoryReportText);
+      } else if (typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea');
+        textarea.value = tokenStoryReportText;
+        textarea.setAttribute('readonly', 'true');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setReportCopied(true);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setReportCopied(false);
+      }, 2500);
+    } catch {
+      setReportCopied(true);
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        setReportCopied(false);
+      }, 2500);
+    }
+  };
+
   return (
     <section
       role="tabpanel"
@@ -707,10 +770,10 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
       data-testid="autopsy-tab-panel"
       className="space-y-5 rounded-xl border border-slate-800 bg-[#111720] p-4 sm:p-6"
     >
-      {/* History Coverage Banner at the top */}
+      {/* History Coverage Banner + Shareable Report Actions at the top */}
       <div
         data-testid="autopsy-history-banner"
-        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-3 text-xs ${
+        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
           historyDays < 7
             ? 'border-amber-500/50 bg-amber-950/30 text-amber-100'
             : 'border-slate-800 bg-[#0B0F14] text-slate-200'
@@ -730,14 +793,53 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
             </span>
           )}
         </div>
+
+        {/* Copy report & Share on X buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="copy-autopsy-report-btn"
+            onClick={() => void handleCopyReport()}
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-emerald-400 hover:text-emerald-200"
+          >
+            {reportCopied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span>Copy report</span>
+                <span
+                  data-testid="copy-autopsy-report-copied"
+                  className="ml-1 rounded bg-emerald-950/80 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-300"
+                >
+                  Copied
+                </span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <span>Copy report</span>
+              </>
+            )}
+          </button>
+
+          <a
+            href={shareOnXUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="share-autopsy-x-btn"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-sky-400 hover:text-sky-200"
+          >
+            <Share2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+            <span>Share on X</span>
+          </a>
+        </div>
       </div>
 
-      {/* Pattern and Status Banner + Pool Selector */}
+      {/* Price Pattern and Volume Status Banner + Pool Selector */}
       <div
         data-testid="autopsy-pattern-status-banner"
-        className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-[#0B0F14] p-4 sm:flex-row sm:items-center sm:justify-between"
+        className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-[#0B0F14] p-4 sm:flex-row sm:items-start sm:justify-between"
       >
-        <div className="space-y-2">
+        <div className="space-y-3">
           <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
             <Microscope className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Pool Forensic Autopsy</span>
@@ -747,10 +849,10 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-400">Pattern:</span>
+          <div className="flex flex-col gap-2.5">
+            <div data-testid="autopsy-price-line" className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-300">Price:</span>
                 <span
                   data-testid="autopsy-pattern-label"
                   className={`inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-semibold ${getPatternBadgeStyle(
@@ -770,9 +872,9 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
               )}
             </div>
 
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs text-slate-400">Status:</span>
+            <div data-testid="autopsy-volume-line" className="space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-semibold text-slate-300">Volume:</span>
                 <span
                   data-testid="autopsy-pool-status"
                   className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-semibold ${getStatusBadgeStyle(
@@ -1005,25 +1107,50 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
               {selectedEvent.evidenceChecklist.map((item) => {
                 const statusMeta = getEvidenceStatusMeta(item.status);
                 const StatusIcon = statusMeta.Icon;
+                const pairedMeta = item.pairedPoolsLine
+                  ? getEvidenceStatusMeta(item.pairedPoolsLine.status)
+                  : null;
+                const PairedIcon = pairedMeta?.Icon ?? HelpCircle;
 
                 return (
                   <div
                     key={item.id}
                     data-testid={`autopsy-evidence-item-${item.id}`}
-                    className="flex flex-col gap-1.5 rounded-lg border border-slate-800 bg-[#0B0F14] p-3 sm:flex-row sm:items-start sm:justify-between"
+                    className="space-y-2.5 rounded-lg border border-slate-800 bg-[#0B0F14] p-3"
                   >
-                    <div className="space-y-1">
-                      <div className="text-xs font-semibold text-slate-200">{item.label}</div>
-                      <p className="text-xs leading-relaxed text-slate-400">{item.detail}</p>
+                    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="space-y-1">
+                        <div className="text-xs font-semibold text-slate-200">{item.label}</div>
+                        <p className="text-xs leading-relaxed text-slate-400">{item.detail}</p>
+                      </div>
+
+                      <span
+                        data-testid={`autopsy-evidence-status-${item.id}`}
+                        className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-md border px-2.5 py-1 font-mono text-xs font-semibold ${statusMeta.badgeClass}`}
+                      >
+                        <StatusIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{item.status}</span>
+                      </span>
                     </div>
 
-                    <span
-                      data-testid={`autopsy-evidence-status-${item.id}`}
-                      className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-md border px-2.5 py-1 font-mono text-xs font-semibold ${statusMeta.badgeClass}`}
-                    >
-                      <StatusIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{item.status}</span>
-                    </span>
+                    {item.pairedPoolsLine && pairedMeta && (
+                      <div
+                        data-testid="autopsy-evidence-paired-pools-line"
+                        className="flex flex-col gap-1.5 border-t border-slate-800/80 pt-2.5 sm:flex-row sm:items-start sm:justify-between"
+                      >
+                        <p className="text-xs leading-relaxed text-slate-300">
+                          {item.pairedPoolsLine.text}
+                        </p>
+
+                        <span
+                          data-testid="autopsy-evidence-paired-pools-status"
+                          className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-md border px-2.5 py-1 font-mono text-xs font-semibold ${pairedMeta.badgeClass}`}
+                        >
+                          <PairedIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{item.pairedPoolsLine.status}</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1052,13 +1179,14 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
         </span>
       </div>
 
-      {/* Mandatory Disclaimer Note */}
+      {/* Mandatory Disclaimer Note + CoinGecko Attribution */}
       <p
         data-testid="autopsy-disclaimer-note"
         className="rounded-lg border border-slate-800/90 bg-[#0B0F14] p-3 text-xs leading-relaxed text-slate-300"
       >
-        This autopsy shows what the data recorded around each event. It cannot prove why it
-        happened. Not financial advice.
+        <span data-testid="tab-coingecko-attribution">Data by CoinGecko API.</span> This autopsy
+        shows what the data recorded around each event. It cannot prove why it happened. Not
+        financial advice.
       </p>
     </section>
   );

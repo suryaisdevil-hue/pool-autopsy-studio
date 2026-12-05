@@ -878,7 +878,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
 
     rules.push({
       id: 'pool_age',
-      signal: 'Top pool age',
+      signal: 'Oldest pool age (top 20 by volume)',
       status,
       rawValue: formatAge(scoringAgeHours),
       points: pts,
@@ -889,7 +889,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
   } else {
     rules.push({
       id: 'pool_age',
-      signal: 'Top pool age',
+      signal: 'Oldest pool age (top 20 by volume)',
       status: 'unavailable',
       rawValue: 'Unavailable',
       points: 4,

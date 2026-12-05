@@ -118,6 +118,8 @@ test('well-established token with revoked authorities and high liquidity scores 
   const largestWalletRule = result.rules.find((r) => r.id === 'largest_single_wallet');
   assert.equal(largestWalletRule?.points, 0);
   assert.equal(largestWalletRule?.note, LARGEST_WALLET_NOTE);
+  const poolAgeRule = result.rules.find((r) => r.id === 'pool_age');
+  assert.equal(poolAgeRule?.signal, 'Oldest pool age (top 20 by volume)');
 });
 
 test('established asset (>100k holders, gt_score > 80, pool age > 1 year) treats active mint/freeze as 0 pts and adds centralized issuer controls rule', () => {

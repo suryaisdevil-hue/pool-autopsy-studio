@@ -18,6 +18,7 @@ import {
 } from './autopsy.ts';
 import {
   fetchTokenMigrationMap,
+  formatPoolAddressTail,
   selectTopPoolsByVolume,
   type MigrationEvent,
 } from './migration.ts';
@@ -57,11 +58,18 @@ export type EvidenceCheckStatus =
   | 'Unavailable'
   | 'Not informative';
 
+export interface AutopsyPairedPoolsLine {
+  count: number;
+  text: string;
+  status: 'Not informative';
+}
+
 export interface AutopsyEvidenceItem {
   id: 'new_pools' | 'leader_change' | 'news';
   label: string;
   status: EvidenceCheckStatus;
   detail: string;
+  pairedPoolsLine?: AutopsyPairedPoolsLine;
 }
 
 export interface AutopsyZoomWindow {
@@ -120,6 +128,9 @@ export interface TokenAutopsyPayload {
   poolStatus: AutopsyPoolStatus;
   statusTriggerText: string;
   events: AutopsyEventItem[];
+  keyMoments?: MigrationEvent[];
+  holdersCount?: number | null;
+  top10ConcentrationPct?: number | null;
   summary: AutopsySummaryBlock;
   signals: {
     pools: 'ok' | 'unavailable';
@@ -146,8 +157,15 @@ export type TokenAutopsyOutcome =
 const FORBIDDEN_WORDS_REGEX =
   /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders)\b/i;
 
+const FORBIDDEN_WORDS_REPLACE_REGEX =
+  /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders)\b/gi;
+
 export function containsForbiddenAutopsyWords(text: string): boolean {
   return FORBIDDEN_WORDS_REGEX.test(text);
+}
+
+function stripForbiddenAutopsyWords(text: string): string {
+  return text.replace(FORBIDDEN_WORDS_REPLACE_REGEX, '[redacted]').replace(/\s+/g, ' ').trim();
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -160,6 +178,15 @@ function asNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
 }
 
 function isSafeHttpUrl(url: string): boolean {
@@ -456,6 +483,7 @@ export function buildEventEvidenceChecklist(
   options?: {
     nowMs?: number;
     earliestPoolAgeDays?: number | null;
+    tokenAddress?: string | null;
   },
 ): AutopsyEvidenceItem[] {
   const earliestPoolAgeDays =
@@ -464,8 +492,15 @@ export function buildEventEvidenceChecklist(
       : computeEarliestPoolAgeDays(pools, options?.nowMs ?? eventTimestamp * 1000);
   const isTokenUnder3DaysOld =
     earliestPoolAgeDays !== null && earliestPoolAgeDays < 3;
+  const targetTokenLower =
+    options?.tokenAddress && options.tokenAddress.trim().length > 0
+      ? options.tokenAddress.trim().toLowerCase()
+      : null;
 
-  // 1. New pools of the same token created within ±48h
+  // 1. New pools created within ±48h:
+  // Separate pools where the inspected token is the base token ("new pools of this token")
+  // from pools where it is the quote token ("new pools of other tokens paired with this token").
+  // Only the first kind can make the item "Found".
   let newPoolsItem: AutopsyEvidenceItem;
   if (poolsSignal === 'unavailable') {
     newPoolsItem = {
@@ -483,8 +518,40 @@ export function buildEventEvidenceChecklist(
       return Math.abs(sec - eventTimestamp) <= FORTY_EIGHT_HOURS_SEC;
     });
 
-    if (matchingPools.length > 0) {
-      const descriptions = matchingPools
+    const baseTokenPools: PoolOverviewItem[] = [];
+    const quotePairedPools: PoolOverviewItem[] = [];
+
+    for (const p of matchingPools) {
+      const baseLower = p.baseTokenAddress?.trim().toLowerCase() ?? null;
+      const quoteLower = p.quoteTokenAddress?.trim().toLowerCase() ?? null;
+
+      const isQuoteTokenPool =
+        targetTokenLower !== null &&
+        quoteLower === targetTokenLower &&
+        baseLower !== targetTokenLower;
+
+      if (isQuoteTokenPool) {
+        quotePairedPools.push(p);
+      } else if (
+        targetTokenLower === null ||
+        baseLower === targetTokenLower ||
+        (baseLower === null && quoteLower !== targetTokenLower)
+      ) {
+        baseTokenPools.push(p);
+      }
+    }
+
+    const pairedPoolsLine: AutopsyPairedPoolsLine | undefined =
+      quotePairedPools.length > 0
+        ? {
+            count: quotePairedPools.length,
+            text: `${quotePairedPools.length} new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event`,
+            status: 'Not informative',
+          }
+        : undefined;
+
+    if (baseTokenPools.length > 0) {
+      const descriptions = baseTokenPools
         .slice(0, 3)
         .map(
           (p) =>
@@ -496,14 +563,16 @@ export function buildEventEvidenceChecklist(
           id: 'new_pools',
           label: 'New pools created (±48h)',
           status: 'Not informative',
-          detail: `${matchingPools.length} pool${matchingPools.length === 1 ? '' : 's'} created within 48 hours: ${descriptions}. Token is very new, so new pools are expected.`,
+          detail: `${baseTokenPools.length} new pool${baseTokenPools.length === 1 ? '' : 's'} of this token created within 48 hours: ${descriptions}. Token is very new, so new pools are expected.`,
+          ...(pairedPoolsLine ? { pairedPoolsLine } : {}),
         };
       } else {
         newPoolsItem = {
           id: 'new_pools',
           label: 'New pools created (±48h)',
           status: 'Found',
-          detail: `${matchingPools.length} pool${matchingPools.length === 1 ? '' : 's'} created within 48 hours: ${descriptions}.`,
+          detail: `${baseTokenPools.length} new pool${baseTokenPools.length === 1 ? '' : 's'} of this token created within 48 hours: ${descriptions}.`,
+          ...(pairedPoolsLine ? { pairedPoolsLine } : {}),
         };
       }
     } else {
@@ -512,8 +581,9 @@ export function buildEventEvidenceChecklist(
         label: 'New pools created (±48h)',
         status: 'Not found',
         detail: isTokenUnder3DaysOld
-          ? 'No new pools for this token were created within 48 hours of this event. Token is very new, so new pools are expected.'
-          : 'No new pools for this token (among the top 20 by volume) were created within 48 hours of this event.',
+          ? 'No new pools of this token were created within 48 hours of this event. Token is very new, so new pools are expected.'
+          : 'No new pools of this token were created within 48 hours of this event.',
+        ...(pairedPoolsLine ? { pairedPoolsLine } : {}),
       };
     }
   }
@@ -1284,7 +1354,7 @@ export function buildRuleBasedAutopsySummary(params: {
 }): string {
   const { poolName, dexName, patternLabel, poolStatus, events } = params;
 
-  const sentence1 = `Pool ${poolName} on ${dexName} currently shows a "${patternLabel}" pattern with "${poolStatus}" trading status across ${events.length} top recorded event${events.length === 1 ? '' : 's'}.`;
+  const sentence1 = `Pool ${poolName} on ${dexName} shows Price: ${patternLabel} and Volume: ${poolStatus} across ${events.length} top recorded event${events.length === 1 ? '' : 's'}.`;
 
   if (events.length === 0) {
     const sentence2 =
@@ -1310,10 +1380,20 @@ export function buildRuleBasedAutopsySummary(params: {
   const foundFactors = top.evidenceChecklist
     .filter((item) => item.status === 'Found')
     .map((item) => item.label);
-  const sentence3 =
-    foundFactors.length > 0
-      ? `Within 48 hours of that event, the evidence checklist marked Found for: ${foundFactors.join(', ')}.`
-      : 'Within 48 hours of that event, no new pool launches, volume leadership changes, or token news articles were marked Found in the available records.';
+  const newPoolsItem = top.evidenceChecklist.find((item) => item.id === 'new_pools');
+  const pairedPoolsLine = newPoolsItem?.pairedPoolsLine;
+
+  let sentence3: string;
+  if (foundFactors.length > 0 && pairedPoolsLine) {
+    sentence3 = `Within 48 hours of that event, the evidence checklist marked Found for: ${foundFactors.join(', ')}; ${pairedPoolsLine.text} (${pairedPoolsLine.status}).`;
+  } else if (foundFactors.length > 0) {
+    sentence3 = `Within 48 hours of that event, the evidence checklist marked Found for: ${foundFactors.join(', ')}.`;
+  } else if (pairedPoolsLine) {
+    sentence3 = `Within 48 hours of that event, no new pools of this token, volume leadership changes, or token news articles were marked Found (${pairedPoolsLine.text}, marked ${pairedPoolsLine.status}).`;
+  } else {
+    sentence3 =
+      'Within 48 hours of that event, no new pools of this token, volume leadership changes, or token news articles were marked Found in the available records.';
+  }
 
   return `${sentence1} ${sentence2} ${sentence3}`;
 }
@@ -1357,7 +1437,11 @@ export async function generateGeminiAutopsySummary(
       pctChange: number;
       volumeMultiple: number;
       severityScore: number;
-      evidenceChecklist: { label: string; status: EvidenceCheckStatus }[];
+      evidenceChecklist: {
+        label: string;
+        status: EvidenceCheckStatus;
+        pairedPoolsLine?: AutopsyPairedPoolsLine;
+      }[];
     }[];
   },
   ruleBasedFallback: string,
@@ -1386,7 +1470,9 @@ export async function generateGeminiAutopsySummary(
 
   const systemInstruction = [
     'Write a 3-sentence plain-English summary in English of the provided pool autopsy JSON.',
+    `Include the exact labeled phrases "Price: ${eventsPayloadForGemini.patternLabel}" and "Volume: ${eventsPayloadForGemini.poolStatus}" in the first sentence.`,
     'Use ONLY the exact numbers given in the JSON. Never invent numbers, dates, or causes, and never predict future prices.',
+    'Note that only new pools of this token (where this token is the base token) can be Found, whereas new pools of other tokens paired with this token (where this token is the quote token) are Not informative.',
     'Format all timestamps as "3 Dec 18:00 UTC" (never raw ISO dates) and use the readable decimal prices exactly as given (never scientific notation or long unrounded decimals).',
     'NEVER use the words rug pull, rug, scam, fraud, or insider under any circumstances.',
     'Keep the tone neutral and factual, noting only what the data recorded.',
@@ -1581,6 +1667,10 @@ export async function fetchTokenAutopsy(
   const tokenName = infoAttrs ? asNonEmptyString(infoAttrs.name) : null;
   const tokenSymbol = infoAttrs ? asNonEmptyString(infoAttrs.symbol) : null;
   const coingeckoCoinId = infoRes.ok ? extractCoinGeckoCoinId(infoRes.data) : null;
+  const holdersInfo = infoAttrs ? asRecord(infoAttrs.holders) : null;
+  const holdersCount = holdersInfo ? asFiniteNumber(holdersInfo.count) : null;
+  const distPct = holdersInfo ? asRecord(holdersInfo.distribution_percentage) : null;
+  const top10ConcentrationPct = distPct ? asFiniteNumber(distPct.top_10) : null;
 
   if (!selectedPool) {
     const emptySummary =
@@ -1606,6 +1696,9 @@ export async function fetchTokenAutopsy(
         statusTriggerText:
           'No daily candles available (at least 14 days required to compare 7-day average volume).',
         events: [],
+        keyMoments: [],
+        holdersCount,
+        top10ConcentrationPct,
         summary: {
           text: emptySummary,
           source: 'rule_based',
@@ -1685,6 +1778,9 @@ export async function fetchTokenAutopsy(
   const migrationEvents: MigrationEvent[] = migrationOutcome.ok
     ? migrationOutcome.data.events
     : [];
+  const keyMoments: MigrationEvent[] = migrationOutcome.ok
+    ? migrationOutcome.data.keyMoments
+    : [];
 
   let newsSignal: 'ok' | 'unavailable' = 'unavailable';
   let newsArticles: AutopsyNewsArticle[] = [];
@@ -1733,6 +1829,7 @@ export async function fetchTokenAutopsy(
       {
         nowMs: now.getTime(),
         earliestPoolAgeDays,
+        tokenAddress: address,
       },
     );
 
@@ -1790,6 +1887,7 @@ export async function fetchTokenAutopsy(
             evidenceChecklist: ev.evidenceChecklist.map((c) => ({
               label: c.label,
               status: c.status,
+              ...(c.pairedPoolsLine ? { pairedPoolsLine: c.pairedPoolsLine } : {}),
             })),
           })),
         },
@@ -1817,6 +1915,9 @@ export async function fetchTokenAutopsy(
       poolStatus,
       statusTriggerText,
       events,
+      keyMoments,
+      holdersCount,
+      top10ConcentrationPct,
       summary,
       signals: {
         pools: poolsSignal,
@@ -1829,3 +1930,342 @@ export async function fetchTokenAutopsy(
     },
   };
 }
+
+export function formatShortSolanaAddress(address: string): string {
+  const trimmed = address.trim();
+  if (trimmed.length <= 10) return trimmed;
+  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
+}
+
+function formatEventTypeHumanLabel(type: AutopsyEventType): string {
+  switch (type) {
+    case 'crash':
+      return 'Crash';
+    case 'pump':
+      return 'Pump';
+    case 'volume_spike':
+      return 'Volume spike';
+    case 'volume_dried_up':
+      return 'Volume dried up';
+  }
+}
+
+function formatReportEarliestPoolAge(
+  earliestPoolAgeDays: number | null | undefined,
+): string {
+  if (
+    earliestPoolAgeDays === null ||
+    earliestPoolAgeDays === undefined ||
+    !Number.isFinite(earliestPoolAgeDays) ||
+    earliestPoolAgeDays < 0
+  ) {
+    return 'unknown';
+  }
+  if (earliestPoolAgeDays < 1 / 24) {
+    const mins = Math.max(1, Math.round(earliestPoolAgeDays * 24 * 60));
+    return `${mins} min old`;
+  }
+  if (earliestPoolAgeDays < 2) {
+    const hours = Math.max(1, Math.round(earliestPoolAgeDays * 24));
+    return `${hours} hour${hours === 1 ? '' : 's'} old`;
+  }
+  const days = Math.round(earliestPoolAgeDays);
+  if (days < 365) {
+    return `${days} day${days === 1 ? '' : 's'} old`;
+  }
+  const years = Number((earliestPoolAgeDays / 365).toFixed(1));
+  return `${years} year${years === 1 ? '' : 's'} old`;
+}
+
+function resolveReportTokenSymbol(
+  autopsy: TokenAutopsyPayload,
+  options: AutopsyTokenStoryReportOptions,
+): string {
+  const candidate =
+    options.tokenSymbol?.trim() ||
+    autopsy.tokenSymbol?.trim() ||
+    '';
+  if (candidate && candidate.toUpperCase() !== 'UNKNOWN') {
+    return stripForbiddenAutopsyWords(candidate).toUpperCase();
+  }
+  if (autopsy.poolName && autopsy.poolName.includes('/')) {
+    const parts = autopsy.poolName.split('/').map((p) => p.trim());
+    const fromPool = autopsy.isQuoteToken ? parts[1] : parts[0];
+    if (fromPool) {
+      return stripForbiddenAutopsyWords(fromPool).toUpperCase();
+    }
+  }
+  return 'UNKNOWN';
+}
+
+export interface AutopsyTokenStoryReportOptions {
+  tokenName?: string | null;
+  tokenSymbol?: string | null;
+  pools?: PoolOverviewItem[];
+  keyMoments?: MigrationEvent[];
+  holdersCount?: number | null;
+  top10ConcentrationPct?: number | null;
+  concentrationFlag?: {
+    flagged: boolean;
+    sentence?: string | null;
+    note?: string;
+    detailText?: string;
+    noteText?: string;
+  } | null;
+}
+
+export const AUTOPSY_REPORT_FOOTER_LINE =
+  'Analysis by Pool Autopsy Studio. Data by CoinGecko API. Not financial advice.';
+
+export const AUTOPSY_SHARE_X_MAX_CHARS = 270;
+
+/**
+ * Builds a deterministic plain-text "Token Story" report using only values
+ * already computed by the app.
+ */
+export function buildAutopsyTokenStoryReport(
+  autopsy: TokenAutopsyPayload,
+  options: AutopsyTokenStoryReportOptions = {},
+): string {
+  const rawName =
+    options.tokenName?.trim() ||
+    autopsy.tokenName?.trim() ||
+    'Unknown Token';
+
+  const safeName = stripForbiddenAutopsyWords(rawName);
+  const safeSymbol = resolveReportTokenSymbol(autopsy, options);
+  const shortAddr = formatShortSolanaAddress(autopsy.address);
+  const earliestAgeStr = formatReportEarliestPoolAge(autopsy.earliestPoolAgeDays);
+
+  const poolsList =
+    options.pools && options.pools.length > 0
+      ? options.pools
+      : autopsy.availablePools;
+  const poolCount = poolsList.length;
+  const dexSet = new Set(
+    poolsList
+      .map((p) => (p.dexName || p.dexId || '').trim().toLowerCase())
+      .filter((d) => d.length > 0),
+  );
+  const dexCount = dexSet.size;
+
+  const lines: string[] = [
+    `Token Story: ${safeName} (${safeSymbol})`,
+    `Address: ${shortAddr}`,
+    `Earliest known pool (among the top 20 by volume): ${earliestAgeStr}`,
+    `Pools & DEXes: ${poolCount} pool${poolCount === 1 ? '' : 's'} across ${dexCount} DEX${dexCount === 1 ? '' : 'es'}`,
+  ];
+
+  // Key migration moments: choose the 3 with the largest Δ share across the whole history, then list them in date order.
+  const resolvedKeyMoments = (options.keyMoments ?? autopsy.keyMoments ?? []).filter(
+    (km) => km && typeof km.description === 'string' && km.description.trim().length > 0,
+  );
+  if (resolvedKeyMoments.length > 0) {
+    const topThreeByDeltaShareInDateOrder = [...resolvedKeyMoments]
+      .sort(
+        (a, b) =>
+          Math.abs(b.volumeShareChangePct ?? 0) -
+            Math.abs(a.volumeShareChangePct ?? 0) ||
+          a.timestamp - b.timestamp ||
+          a.id.localeCompare(b.id),
+      )
+      .slice(0, 3)
+      .sort(
+        (a, b) =>
+          a.timestamp - b.timestamp ||
+          a.date.localeCompare(b.date) ||
+          a.id.localeCompare(b.id),
+      );
+
+    lines.push('Key migration moments:');
+    for (const km of topThreeByDeltaShareInDateOrder) {
+      let desc = km.description.trim();
+      if (km.poolAddress) {
+        const toTail = formatPoolAddressTail(km.poolAddress);
+        if (!desc.includes(`(${toTail})`)) {
+          const toPhrase = `${km.poolName} on ${km.dexName}`;
+          if (desc.includes(toPhrase)) {
+            desc = desc.replace(toPhrase, `${toPhrase} (${toTail})`);
+          }
+        }
+      }
+      if (km.fromPoolAddress && km.fromPoolName && km.fromDexName) {
+        const fromTail = formatPoolAddressTail(km.fromPoolAddress);
+        if (!desc.includes(`(${fromTail})`)) {
+          const fromPhrase = `${km.fromPoolName} on ${km.fromDexName}`;
+          if (desc.includes(fromPhrase)) {
+            desc = desc.replace(fromPhrase, `${fromPhrase} (${fromTail})`);
+          }
+        }
+      }
+      lines.push(`- ${stripForbiddenAutopsyWords(desc)}`);
+    }
+  }
+
+  // Before the Price and Volume lines add "Pool analyzed: <pool name, DEX, …last 4 characters>; data window: N days." and state that Price and Volume refer to this pool.
+  const safePoolName = stripForbiddenAutopsyWords(autopsy.poolName || 'Pool');
+  const safeDexName = stripForbiddenAutopsyWords(autopsy.dexName || 'Solana DEX');
+  const poolTail = formatPoolAddressTail(autopsy.poolAddress || '');
+  const windowDays =
+    typeof autopsy.historyDays === 'number' && Number.isFinite(autopsy.historyDays)
+      ? autopsy.historyDays
+      : 0;
+  lines.push(
+    `Pool analyzed: ${safePoolName} on ${safeDexName} (${poolTail}); data window: ${windowDays} day${windowDays === 1 ? '' : 's'}. Price and Volume refer to this pool.`,
+  );
+
+  lines.push(
+    `Price: ${autopsy.patternLabel} (${stripForbiddenAutopsyWords(autopsy.patternTriggerText)})`,
+  );
+  lines.push(
+    `Volume: ${autopsy.poolStatus} (${stripForbiddenAutopsyWords(autopsy.statusTriggerText)})`,
+  );
+
+  // Add one line: "Holders (snapshot): top 10 wallets hold X% of supply; N total holders. Top holders may include pool or exchange accounts."
+  const resolvedTop10Pct =
+    options.top10ConcentrationPct ?? autopsy.top10ConcentrationPct ?? null;
+  const resolvedHoldersCount =
+    options.holdersCount ?? autopsy.holdersCount ?? null;
+  const top10PctStr =
+    typeof resolvedTop10Pct === 'number' && Number.isFinite(resolvedTop10Pct)
+      ? `${resolvedTop10Pct.toFixed(1)}%`
+      : 'n/a';
+  const holdersCountStr =
+    typeof resolvedHoldersCount === 'number' && Number.isFinite(resolvedHoldersCount)
+      ? Math.round(resolvedHoldersCount).toLocaleString('en-US')
+      : 'n/a';
+  lines.push(
+    `Holders (snapshot): top 10 wallets hold ${top10PctStr} of supply; ${holdersCountStr} total holders. Top holders may include pool or exchange accounts.`,
+  );
+
+  if (options.concentrationFlag && options.concentrationFlag.flagged) {
+    const rawDetail =
+      options.concentrationFlag.sentence ??
+      options.concentrationFlag.detailText ??
+      '';
+    const rawNote =
+      options.concentrationFlag.note ??
+      options.concentrationFlag.noteText ??
+      '';
+    const detail = stripForbiddenAutopsyWords(rawDetail);
+    const note = stripForbiddenAutopsyWords(rawNote);
+    lines.push(`Concentrated holdings: ${detail} ${note}`.trim());
+  }
+
+  const topTwoEvents = autopsy.events.slice(0, 2);
+  if (topTwoEvents.length === 0) {
+    lines.push('Top detected events: None triggered in the available OHLCV window.');
+  } else {
+    lines.push('Top detected events:');
+    for (let idx = 0; idx < topTwoEvents.length; idx += 1) {
+      const ev = topTwoEvents[idx];
+      const typeLabel = formatEventTypeHumanLabel(ev.type);
+      const dateStr = formatAutopsyUtcDateTime(ev.timestamp);
+      const priceBeforeStr = formatAutopsyPriceUsd(ev.priceBefore);
+      const priceAfterStr = formatAutopsyPriceUsd(ev.priceAfter);
+      const pctStr = `${ev.pctChange >= 0 ? '+' : ''}${ev.pctChange.toFixed(1)}%`;
+      const volStr = `${ev.volumeMultiple.toFixed(2)}x`;
+
+      lines.push(
+        `${idx + 1}. ${typeLabel} on ${dateStr}: ${priceBeforeStr} -> ${priceAfterStr} (${pctStr}, ${volStr} volume multiple, severity ${ev.severityScore}/100 (app-computed score))`,
+      );
+
+      // Only include evidence items whose status is strictly "Found"
+      const foundEvidence = ev.evidenceChecklist.filter(
+        (item) => item.status === 'Found',
+      );
+      for (const item of foundEvidence) {
+        lines.push(
+          `   - Evidence (${stripForbiddenAutopsyWords(item.label)}): ${stripForbiddenAutopsyWords(item.detail)}`,
+        );
+      }
+    }
+  }
+
+  lines.push(AUTOPSY_REPORT_FOOTER_LINE);
+  return lines.join('\n');
+}
+
+export interface AutopsyShareOnXOptions {
+  tokenName?: string | null;
+  tokenSymbol?: string | null;
+  pageUrl?: string;
+}
+
+/**
+ * Builds a pre-filled X (Twitter) post strictly under 270 characters containing:
+ * - Token name (and symbol)
+ * - One key finding from the computed results (using only numbers computed by the app)
+ * - Link to the current page
+ * - Tags: @coingecko_api @superteam
+ */
+export function buildAutopsyShareOnXText(
+  autopsy: TokenAutopsyPayload,
+  options: AutopsyShareOnXOptions = {},
+): string {
+  const rawName =
+    options.tokenName?.trim() ||
+    autopsy.tokenName?.trim() ||
+    formatShortSolanaAddress(autopsy.address);
+  const rawSymbol =
+    options.tokenSymbol?.trim() ||
+    autopsy.tokenSymbol?.trim() ||
+    '';
+
+  const safeName = stripForbiddenAutopsyWords(rawName);
+  const safeSymbol = stripForbiddenAutopsyWords(rawSymbol);
+  const tokenHeader = safeSymbol ? `${safeName} (${safeSymbol})` : safeName;
+
+  const pageUrl = (options.pageUrl?.trim() || 'http://localhost:3000').trim();
+  const tags = '@coingecko_api @superteam';
+
+  let finding: string;
+  if (autopsy.events.length > 0) {
+    const top = autopsy.events[0];
+    const typeLabel = formatEventTypeHumanLabel(top.type);
+    const dateStr = formatAutopsyUtcDateTime(top.timestamp);
+    const pctStr = `${top.pctChange >= 0 ? '+' : ''}${top.pctChange.toFixed(1)}%`;
+    const volStr = `${top.volumeMultiple.toFixed(1)}x vol`;
+    finding = `${typeLabel} (${pctStr}, ${volStr}) on ${dateStr}; Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus}`;
+  } else {
+    finding = `Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus} (${autopsy.historyDays}d OHLCV, ${autopsy.availablePools.length} pools)`;
+  }
+  finding = stripForbiddenAutopsyWords(finding);
+
+  const composePost = (header: string, bodyFinding: string): string =>
+    `${header}: ${bodyFinding}\n${pageUrl} ${tags}`;
+
+  let post = composePost(tokenHeader, finding);
+  if (post.length < AUTOPSY_SHARE_X_MAX_CHARS) {
+    return post;
+  }
+
+  // If a long URL or token name pushes length >= 270, use a compact finding with computed numbers
+  const compactFinding =
+    autopsy.events.length > 0
+      ? `${formatEventTypeHumanLabel(autopsy.events[0].type)} ${autopsy.events[0].pctChange >= 0 ? '+' : ''}${autopsy.events[0].pctChange.toFixed(1)}% (${autopsy.events[0].volumeMultiple.toFixed(1)}x vol)`
+      : `Price: ${autopsy.patternLabel} (${autopsy.historyDays}d)`;
+  post = composePost(tokenHeader, stripForbiddenAutopsyWords(compactFinding));
+  if (post.length < AUTOPSY_SHARE_X_MAX_CHARS) {
+    return post;
+  }
+
+  // Final safeguard if pageUrl itself is unusually long
+  const fixedSuffix = `\n${pageUrl} ${tags}`;
+  const availablePrefixLen = Math.max(20, AUTOPSY_SHARE_X_MAX_CHARS - 1 - fixedSuffix.length);
+  const rawPrefix = `${tokenHeader}: ${stripForbiddenAutopsyWords(compactFinding)}`;
+  const clippedPrefix =
+    rawPrefix.length > availablePrefixLen
+      ? `${rawPrefix.slice(0, Math.max(1, availablePrefixLen - 1)).trimEnd()}…`
+      : rawPrefix;
+  return `${clippedPrefix}${fixedSuffix}`;
+}
+
+export function buildAutopsyShareOnXUrl(
+  autopsy: TokenAutopsyPayload,
+  options: AutopsyShareOnXOptions = {},
+): string {
+  const text = buildAutopsyShareOnXText(autopsy, options);
+  return `https://x.com/intent/tweet?text=${encodeURIComponent(text)}`;
+}
+

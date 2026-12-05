@@ -4,9 +4,12 @@ import { useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Compass,
   FlaskConical,
+  HelpCircle,
   Loader2,
   Microscope,
   Search,
@@ -91,6 +94,7 @@ type OverviewScanState =
 export function RugRadarApp() {
   const [address, setAddress] = useState('');
   const [activeTab, setActiveTab] = useState<StudioTabId>('time_machine');
+  const [howToReadOpen, setHowToReadOpen] = useState(false);
   const [scanState, setScanState] = useState<OverviewScanState>({ status: 'idle' });
   const abortRef = useRef<AbortController | null>(null);
 
@@ -209,15 +213,18 @@ export function RugRadarApp() {
 
       {/* Main Content */}
       <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-7 sm:px-6 sm:py-9">
-        {/* Hero & Single Token Address Input Box with 3 Example Buttons */}
+        {/* Hero & Single Token Address Input Box */}
         <section className="space-y-5">
           <div className="space-y-2">
             <h1 className="max-w-2xl text-2xl font-semibold tracking-normal text-slate-50 [text-wrap:balance] sm:text-3xl">
               Pool Autopsy Studio — Solana Token Forensics
             </h1>
-            <p className="max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base">
-              Inspect every discovered Solana liquidity pool, rule-based risk verdict, earliest
-              pool among the top 20 by volume, and historical OHLCV volume migration timeline.
+            <p
+              data-testid="page-subtitle"
+              className="max-w-2xl text-sm leading-relaxed text-slate-300 sm:text-base"
+            >
+              A Solana token&apos;s story in under a minute: pools, volume migration, holders and
+              price events, from CoinGecko data. For researchers, writers and traders.
             </p>
           </div>
 
@@ -315,6 +322,63 @@ export function RugRadarApp() {
                 </button>
               );
             })}
+          </div>
+
+          {/* Collapsible "How to read this" section under the tabs */}
+          <div
+            data-testid="how-to-read-this"
+            className="rounded-xl border border-slate-800 bg-[#111720]/90"
+          >
+            <button
+              type="button"
+              data-testid="how-to-read-toggle"
+              aria-expanded={howToReadOpen}
+              onClick={() => setHowToReadOpen((prev) => !prev)}
+              className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs font-medium text-slate-300 transition-colors hover:text-emerald-300"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <HelpCircle className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <span>How to read this</span>
+              </span>
+              {howToReadOpen ? (
+                <ChevronUp className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
+              )}
+            </button>
+
+            {howToReadOpen && (
+              <div
+                data-testid="how-to-read-content"
+                className="space-y-2 border-t border-slate-800/80 px-4 py-3 text-xs leading-relaxed text-slate-300"
+              >
+                <ul className="space-y-1.5">
+                  <li>
+                    <strong className="text-slate-100">Time Machine:</strong>{' '}
+                    {STUDIO_TABS[0].description}
+                  </li>
+                  <li>
+                    <strong className="text-slate-100">Migration Map:</strong>{' '}
+                    {STUDIO_TABS[1].description}
+                  </li>
+                  <li>
+                    <strong className="text-slate-100">Holders:</strong>{' '}
+                    {STUDIO_TABS[2].description}
+                  </li>
+                  <li>
+                    <strong className="text-slate-100">Autopsy:</strong>{' '}
+                    {STUDIO_TABS[3].description}
+                  </li>
+                </ul>
+                <p
+                  data-testid="how-to-read-disclaimer"
+                  className="border-t border-slate-800/80 pt-2 text-slate-400"
+                >
+                  All scores, labels and events are computed by this app from CoinGecko data, not
+                  CoinGecko fields, and this app cannot prove why events happened.
+                </p>
+              </div>
+            )}
           </div>
         </section>
 

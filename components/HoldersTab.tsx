@@ -658,10 +658,10 @@ export function HoldersTab({ overview }: HoldersTabProps) {
             className="flex items-start gap-2.5 rounded-lg border border-slate-800 bg-[#0B0F14] p-3.5 text-xs text-slate-300"
           >
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
-            <p className="leading-relaxed">
-              Based on a current snapshot of top holders. CoinGecko does not show whether different
-              wallets belong to the same owner, and top holders may include pool or exchange
-              accounts.
+            <p data-testid="tab-coingecko-attribution" className="leading-relaxed">
+              Data by CoinGecko API. Based on a current snapshot of top holders. CoinGecko does not
+              show whether different wallets belong to the same owner, and top holders may include
+              pool or exchange accounts.
             </p>
           </div>
         </div>
