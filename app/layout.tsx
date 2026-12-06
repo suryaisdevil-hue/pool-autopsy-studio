@@ -1,20 +1,5 @@
 import type { Metadata } from 'next';
-import { JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
 import './globals.css';
-
-const plusJakartaSans = Plus_Jakarta_Sans({
-  subsets: ['latin'],
-  weight: ['400', '500', '600', '700'],
-  variable: '--font-sans',
-  display: 'swap',
-});
-
-const jetBrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  weight: ['400', '500', '600'],
-  variable: '--font-mono',
-  display: 'swap',
-});
 
 export const metadata: Metadata = {
   title: 'Pool Autopsy Studio — Solana Token Forensics',
@@ -36,7 +21,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`dark ${plusJakartaSans.variable} ${jetBrainsMono.variable}`}>
+    <html lang="en" className="dark">
       <body
         suppressHydrationWarning
         className="min-h-screen bg-[#0B0F14] font-sans text-slate-100 antialiased selection:bg-emerald-500/25 selection:text-emerald-100"

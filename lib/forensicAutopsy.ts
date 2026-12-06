@@ -2216,7 +2216,14 @@ export function buildAutopsyShareOnXText(
   const safeSymbol = stripForbiddenAutopsyWords(rawSymbol);
   const tokenHeader = safeSymbol ? `${safeName} (${safeSymbol})` : safeName;
 
-  const pageUrl = (options.pageUrl?.trim() || 'http://localhost:3000').trim();
+  const fallbackPort =
+    (typeof process !== 'undefined' && process.env?.PORT?.trim()) || '3000';
+  const pageUrl = (
+    options.pageUrl?.trim() ||
+    (typeof window !== 'undefined' && window.location?.href
+      ? window.location.href
+      : `http://localhost:${fallbackPort}`)
+  ).trim();
   const tags = '@coingecko_api @superteam';
 
   let finding: string;

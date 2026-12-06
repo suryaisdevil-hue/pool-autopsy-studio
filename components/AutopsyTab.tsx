@@ -722,7 +722,7 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
   const currentPageUrl =
     typeof window !== 'undefined' && window.location?.href
       ? window.location.href
-      : 'http://localhost:3000';
+      : '';
 
   const shareOnXUrl = buildAutopsyShareOnXUrl(data, {
     tokenName: overview.tokenInfo.name,

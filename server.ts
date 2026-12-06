@@ -176,15 +176,20 @@ async function startServer() {
 
   const dev = process.env.NODE_ENV !== 'production';
   const hostname = '0.0.0.0';
-  const port = Number(process.env.PORT) || 3000;
+  const parsedPort = Number.parseInt(process.env.PORT ?? '', 10);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
 
   const nextApp = next({ dev, hostname, port });
   const handle = nextApp.getRequestHandler();
-
   await nextApp.prepare();
 
   const app = express();
   app.disable('x-powered-by');
+
+  app.get('/healthz', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).type('text/plain').send('ok');
+  });
 
   app.use('/api', createApiRouter());
 
@@ -193,11 +198,29 @@ async function startServer() {
     void handle(req, res, parsedUrl);
   });
 
-  app.listen(port, hostname, () => {
+  const httpServer = app.listen(port, hostname, () => {
     console.log(
       `Pool Autopsy Studio server (${dev ? 'development' : 'production'}) listening on http://${hostname}:${port}`,
     );
   });
+
+  let isShuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 5000);
+    forceExitTimer.unref();
+
+    httpServer.close(() => {
+      process.exit(0);
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';

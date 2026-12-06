@@ -43,14 +43,20 @@ test('formatApiResponse handles arbitrary fallback JSON safely', () => {
   assert.match(formatted.prettyJson, /"alive"/);
 });
 
-test('production build config has NODE_ENV=production in build and start scripts, explicit app/not-found.tsx and app/global-error.tsx, and server.ts build-phase guard', () => {
+test('production build and Cloud Run deployment config has NODE_ENV=production scripts, tsx and typescript in dependencies, GET /healthz, and graceful SIGTERM handling', () => {
   const rootDir = process.cwd();
   const pkgJson = JSON.parse(
     fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'),
-  ) as { scripts?: Record<string, string> };
+  ) as {
+    scripts?: Record<string, string>;
+    dependencies?: Record<string, string>;
+  };
 
   assert.equal(pkgJson.scripts?.build, 'NODE_ENV=production next build');
-  assert.equal(pkgJson.scripts?.start, 'NODE_ENV=production node server.ts');
+  assert.equal(pkgJson.scripts?.start, 'NODE_ENV=production tsx server.ts');
+  assert.ok(pkgJson.dependencies?.tsx, 'tsx must be in dependencies');
+  assert.ok(pkgJson.dependencies?.typescript, 'typescript must be in dependencies for next.config.ts at runtime');
+  assert.ok(pkgJson.dependencies?.tailwindcss, 'tailwindcss must be in dependencies');
 
   const notFoundContent = fs.readFileSync(
     path.join(rootDir, 'app', 'not-found.tsx'),
@@ -65,10 +71,19 @@ test('production build config has NODE_ENV=production in build and start scripts
   );
   assert.ok(globalErrorContent.includes("'use client'"));
 
+  const healthzRouteContent = fs.readFileSync(
+    path.join(rootDir, 'app', 'healthz', 'route.ts'),
+    'utf8',
+  );
+  assert.ok(healthzRouteContent.includes("new NextResponse('ok'"));
+
   const serverContent = fs.readFileSync(
     path.join(rootDir, 'server.ts'),
     'utf8',
   );
   assert.ok(serverContent.includes("process.env.NEXT_PHASE === 'phase-production-build'"));
   assert.ok(serverContent.includes("process.env.NODE_ENV !== 'production'"));
+  assert.ok(serverContent.includes("const hostname = '0.0.0.0'"));
+  assert.ok(serverContent.includes("app.get('/healthz'"));
+  assert.ok(serverContent.includes("process.on('SIGTERM'"));
 });

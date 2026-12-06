@@ -36,12 +36,12 @@ Pool Autopsy Studio reconstructs a Solana token's story in under a minute — tr
    npm run build
    npm start
    ```
-5. Open `http://localhost:3000` in your browser.
+5. Open `http://localhost:3000` in your browser (the server listens on `0.0.0.0:${PORT:-3000}` and exposes `GET /healthz` returning `200 "ok"` for container health checks).
 
 All scripts in `package.json`:
 - `npm run dev` — Run the development server (`tsx server.ts`).
 - `npm run build` — Build the Next.js production bundle (`NODE_ENV=production next build`).
-- `npm start` — Run the production server (`NODE_ENV=production node server.ts`).
+- `npm start` — Run the production server (`NODE_ENV=production tsx server.ts`).
 - `npm run lint` — Run ESLint across the repository (`eslint .`).
 - `npm run clean` — Clean the Next.js build cache (`next clean`).
 
