@@ -502,6 +502,33 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
         </div>
       </section>
 
+      <p
+        data-testid="tab-coingecko-attribution"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
+      >
+        <a
+          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-coingecko-api-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          Powered by CoinGecko API
+        </a>
+        <span className="mx-1.5 text-slate-500" aria-hidden="true">
+          ·
+        </span>
+        <a
+          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-geckoterminal-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          On-chain data provided by GeckoTerminal
+        </a>
+      </p>
+
       {/* Key Moments Card (Up to 5 events in date order, always including every sustained leadership change) */}
       <section
         aria-label="Key moments"
@@ -701,14 +728,6 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
           </div>
         )}
       </section>
-
-      <p
-        data-testid="tab-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-400"
-      >
-        Data by CoinGecko API. Volume shares, sustained leadership changes, and key moments are
-        computed by this app from CoinGecko daily OHLCV candles.
-      </p>
     </div>
   );
 }

@@ -199,6 +199,14 @@ export function AnalysisReport({ analysis, aiExplanation }: AnalysisReportProps)
                     </span>
                   </span>
                 </div>
+                {analysis.verdictFloorReason && (
+                  <p
+                    className="text-xs font-medium text-amber-200"
+                    data-testid="verdict-floor-reason"
+                  >
+                    {analysis.verdictFloorReason}
+                  </p>
+                )}
                 {concentrationFlag?.flagged && showConcentrationDetail && (
                   <div
                     data-testid="concentrated-holdings-detail"

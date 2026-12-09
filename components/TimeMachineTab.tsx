@@ -10,12 +10,14 @@ import {
   Info,
   Loader2,
 } from 'lucide-react';
-import type {
-  OhlcvCandlePoint,
-  OhlcvTimeframe,
-  PoolHistoryPayload,
-  PoolOverviewItem,
-  TokenOverviewPayload,
+import {
+  computeChartPriceY,
+  shouldDefaultLogScale,
+  type OhlcvCandlePoint,
+  type OhlcvTimeframe,
+  type PoolHistoryPayload,
+  type PoolOverviewItem,
+  type TokenOverviewPayload,
 } from '@/lib/autopsy';
 import { formatUsdCompact } from '@/lib/scoring';
 
@@ -626,10 +628,29 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
 
       <p
         data-testid="tab-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-400"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
       >
-        Data by CoinGecko API. Pool history and age calculations are computed by this app from
-        CoinGecko Solana on-chain OHLCV and pool records.
+        <a
+          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-coingecko-api-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          Powered by CoinGecko API
+        </a>
+        <span className="mx-1.5 text-slate-500" aria-hidden="true">
+          ·
+        </span>
+        <a
+          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-geckoterminal-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          On-chain data provided by GeckoTerminal
+        </a>
       </p>
     </div>
   );
@@ -648,6 +669,11 @@ function PriceVolumeChart({
   onSelectIndex,
   earliestPoolCreatedAt,
 }: PriceVolumeChartProps) {
+  const [logScaleOverride, setLogScaleOverride] = useState<{
+    key: string;
+    value: boolean;
+  } | null>(null);
+
   if (candles.length === 0) return null;
 
   const width = 900;
@@ -663,7 +689,12 @@ function PriceVolumeChart({
   const closes = candles.map((c) => c.close);
   const minPrice = Math.min(...closes);
   const maxPrice = Math.max(...closes);
-  const priceSpan = maxPrice - minPrice > 0 ? maxPrice - minPrice : maxPrice || 1;
+  const seriesKey = `${candles.length}_${candles[0]?.timestamp ?? 0}_${candles[candles.length - 1]?.timestamp ?? 0}_${minPrice}_${maxPrice}`;
+  const defaultLogScale = shouldDefaultLogScale(minPrice, maxPrice);
+  const isLogScale =
+    logScaleOverride && logScaleOverride.key === seriesKey
+      ? logScaleOverride.value
+      : defaultLogScale;
 
   const maxVol = Math.max(...candles.map((c) => c.volumeUsd), 1);
 
@@ -672,10 +703,8 @@ function PriceVolumeChart({
     return padLeft + (idx / (candles.length - 1)) * plotWidth;
   };
 
-  const getPriceY = (price: number) => {
-    const ratio = (price - minPrice) / priceSpan;
-    return padTop + priceHeight - ratio * priceHeight;
-  };
+  const getPriceY = (price: number) =>
+    computeChartPriceY(price, minPrice, maxPrice, padTop, priceHeight, isLogScale);
 
   const linePoints = candles
     .map((c, idx) => `${getX(idx).toFixed(1)},${getPriceY(c.close).toFixed(1)}`)
@@ -724,12 +753,41 @@ function PriceVolumeChart({
             {formatPriceUsd(maxPrice)}
           </strong>
         </span>
-        <span>
-          Peak candle volume:{' '}
-          <strong className="font-mono text-slate-200 tabular-nums">
-            {formatUsdCompact(maxVol)}
-          </strong>
-        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          <span>
+            Peak candle volume:{' '}
+            <strong className="font-mono text-slate-200 tabular-nums">
+              {formatUsdCompact(maxVol)}
+            </strong>
+          </span>
+          {isLogScale && (
+            <span
+              data-testid="time-machine-log-scale-active-label"
+              className="rounded border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300"
+            >
+              Log scale
+            </span>
+          )}
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isLogScale}
+            data-testid="time-machine-log-scale-toggle"
+            onClick={() =>
+              setLogScaleOverride({ key: seriesKey, value: !isLogScale })
+            }
+            className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-medium transition-colors ${
+              isLogScale
+                ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
+                : 'border-slate-700 bg-[#111720] text-slate-300 hover:border-slate-600 hover:text-slate-100'
+            }`}
+          >
+            <span>Log scale</span>
+            <span className="text-[11px] opacity-80">
+              {isLogScale ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0B0F14] p-3">
@@ -854,7 +912,7 @@ function PriceVolumeChart({
             fontSize="11"
             fontFamily="monospace"
           >
-            PRICE (USD)
+            {isLogScale ? 'PRICE (USD · Log scale)' : 'PRICE (USD)'}
           </text>
           <text
             x={padLeft + 4}

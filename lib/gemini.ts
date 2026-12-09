@@ -67,6 +67,9 @@ export async function generateRiskExplanation(
     },
     computedResult: {
       verdict: analysis.verdict,
+      ...(analysis.verdictFloorReason
+        ? { verdictFloorReason: analysis.verdictFloorReason }
+        : {}),
       riskScoreOutOf100: analysis.score,
       confidence: analysis.confidence,
       availableCoreSignals: analysis.availableCoreSignals,
@@ -105,6 +108,7 @@ export async function generateRiskExplanation(
     `Explain in ${targetLanguage}, in simple words for a beginner.`,
     'Use only the numbers given in the JSON. Never invent data or predict future prices.',
     'Do not override or change the computed verdict or risk score.',
+    'Never use the words rug, scam, fraud, or insider; use exit risk instead.',
     'Give a clear verdict summary, 3 to 5 short plain-language reasons referencing the exact numbers from the evidence, one practical safety tip, and a clear note that this is not financial advice.',
     'Write every output field strictly in the requested language.',
   ].join(' ');

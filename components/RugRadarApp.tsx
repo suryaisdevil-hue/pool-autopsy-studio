@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -22,7 +22,10 @@ import { TimeMachineTab } from '@/components/TimeMachineTab';
 import { MigrationMapTab } from '@/components/MigrationMapTab';
 import { HoldersTab } from '@/components/HoldersTab';
 import { AutopsyTab } from '@/components/AutopsyTab';
+import { TheatreTab } from '@/components/TheatreTab';
 import { DiagnosticsPanel } from '@/components/DiagnosticsPanel';
+import { HOW_TO_READ_THEATRE_DESCRIPTION } from '@/lib/theatre';
+import type { WalletProfileData } from '@/lib/holders';
 
 type StudioTabId =
   | 'time_machine'
@@ -61,7 +64,7 @@ const STUDIO_TABS: StudioTabConfig[] = [
     label: 'Holders',
     live: true,
     description:
-      'Inspect the Holder Constellation across ranked top holders, supply concentration meters, and pool/exchange wallet labels.',
+      'Inspect the Holder Constellation across ranked top holders, supply concentration meters, and pool/exchange wallet labels. Tap any star or rank button to open a Wallet Profile showing holding size, CoinGecko PnL and top-trader stats, neutral observed signals, and a hypothetical Liquidity depth test across the token’s combined pool liquidity.',
     Icon: Users,
   },
   {
@@ -75,14 +78,12 @@ const STUDIO_TABS: StudioTabConfig[] = [
   {
     id: 'theatre',
     label: 'Theatre',
-    live: false,
-    description:
-      'Interactive replay of critical pool lifecycle moments and volatility spikes over time.',
+    live: true,
+    description: HOW_TO_READ_THEATRE_DESCRIPTION,
     Icon: Activity,
   },
 ];
 
-// Only render live tabs in the navigation bar (set live: true on 'theatre' above to re-enable it later)
 const VISIBLE_STUDIO_TABS = STUDIO_TABS.filter((tab) => tab.live);
 
 type OverviewScanState =
@@ -95,8 +96,21 @@ export function RugRadarApp() {
   const [address, setAddress] = useState('');
   const [activeTab, setActiveTab] = useState<StudioTabId>('time_machine');
   const [howToReadOpen, setHowToReadOpen] = useState(false);
+  const [showDebugDiagnostics, setShowDebugDiagnostics] = useState(false);
   const [scanState, setScanState] = useState<OverviewScanState>({ status: 'idle' });
+  const [openWalletProfile, setOpenWalletProfile] = useState<WalletProfileData | null>(null);
+  const [holdersPnlDiagnosticText, setHoldersPnlDiagnosticText] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const syncDebugParam = () => {
+      const params = new URLSearchParams(window.location.search);
+      setShowDebugDiagnostics(params.get('debug') === '1');
+    };
+    syncDebugParam();
+    window.addEventListener('popstate', syncDebugParam);
+    return () => window.removeEventListener('popstate', syncDebugParam);
+  }, []);
 
   const loadTokenOverview = async (targetAddress: string) => {
     const trimmed = targetAddress.trim();
@@ -116,6 +130,8 @@ export function RugRadarApp() {
     const controller = new AbortController();
     abortRef.current = controller;
 
+    setOpenWalletProfile(null);
+    setHoldersPnlDiagnosticText(null);
     setScanState({
       status: 'loading',
       address: trimmed,
@@ -369,6 +385,10 @@ export function RugRadarApp() {
                     <strong className="text-slate-100">Autopsy:</strong>{' '}
                     {STUDIO_TABS[3].description}
                   </li>
+                  <li>
+                    <strong className="text-slate-100">Theatre:</strong>{' '}
+                    {STUDIO_TABS[4].description}
+                  </li>
                 </ul>
                 <p
                   data-testid="how-to-read-disclaimer"
@@ -376,6 +396,13 @@ export function RugRadarApp() {
                 >
                   All scores, labels and events are computed by this app from CoinGecko data, not
                   CoinGecko fields, and this app cannot prove why events happened.
+                </p>
+                <p
+                  data-testid="how-to-read-independence"
+                  className="text-slate-400"
+                >
+                  Pool Autopsy Studio is an independent project, not affiliated with or endorsed by
+                  CoinGecko or GeckoTerminal.
                 </p>
               </div>
             )}
@@ -444,48 +471,98 @@ export function RugRadarApp() {
           ) : activeTab === 'migration_map' ? (
             <MigrationMapTab overview={scanState.overview} />
           ) : activeTab === 'holders' ? (
-            <HoldersTab overview={scanState.overview} />
+            <HoldersTab
+              overview={scanState.overview}
+              openWalletProfile={openWalletProfile}
+              onOpenWalletProfileChange={setOpenWalletProfile}
+              onHoldersDiagnosticsChange={setHoldersPnlDiagnosticText}
+            />
+          ) : activeTab === 'autopsy' ? (
+            <AutopsyTab
+              overview={scanState.overview}
+              openWalletProfile={openWalletProfile}
+            />
           ) : (
-            <AutopsyTab overview={scanState.overview} />
+            <TheatreTab overview={scanState.overview} />
           )
         ) : (
           scanState.status === 'idle' && (
-            <section
-              aria-label={`${activeTabMeta.label} ready state`}
-              data-testid="idle-prompt"
-              className="rounded-xl border border-slate-800 bg-[#111720] p-6 sm:p-8"
-            >
-              <div className="max-w-2xl space-y-3">
-                <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
-                  <activeTabMeta.Icon className="h-4 w-4" aria-hidden="true" />
-                  <span>{activeTabMeta.label} forensic tab active</span>
+            <div className="flex flex-col gap-4">
+              <section
+                aria-label={`${activeTabMeta.label} ready state`}
+                data-testid="idle-prompt"
+                className="rounded-xl border border-slate-800 bg-[#111720] p-6 sm:p-8"
+              >
+                <div className="max-w-2xl space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-medium text-emerald-300">
+                    <activeTabMeta.Icon className="h-4 w-4" aria-hidden="true" />
+                    <span>{activeTabMeta.label} forensic tab active</span>
+                  </div>
+                  <h2 className="text-lg font-semibold text-slate-100">
+                    Select or paste a Solana token to launch {activeTabMeta.label}
+                  </h2>
+                  <p className="text-sm leading-relaxed text-slate-400">
+                    Paste any Solana SPL token address above to load its Quick Verdict risk card,
+                    discover all active DEX pools, mark the earliest pool among the top 20 by
+                    volume, and explore historical OHLCV price &amp; volume migration.
+                  </p>
                 </div>
-                <h2 className="text-lg font-semibold text-slate-100">
-                  Select or paste a Solana token to launch {activeTabMeta.label}
-                </h2>
-                <p className="text-sm leading-relaxed text-slate-400">
-                  Paste any Solana SPL token address above to load its Quick Verdict risk card,
-                  discover all active DEX pools, mark the earliest pool among the top 20 by
-                  volume, and explore historical OHLCV price &amp; volume migration.
-                </p>
-              </div>
-            </section>
+              </section>
+              <p
+                data-testid="tab-coingecko-attribution"
+                className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
+              >
+                <a
+                  href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="tab-coingecko-api-link"
+                  className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+                >
+                  Powered by CoinGecko API
+                </a>
+                <span className="mx-1.5 text-slate-500" aria-hidden="true">
+                  ·
+                </span>
+                <a
+                  href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="tab-geckoterminal-link"
+                  className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+                >
+                  On-chain data provided by GeckoTerminal
+                </a>
+              </p>
+            </div>
           )
         )}
 
-        {/* Existing Key-Test Diagnostics (preserved) */}
-        <DiagnosticsPanel />
+        {/* Key-Test Diagnostics (hidden unless ?debug=1 is in the page URL) */}
+        {showDebugDiagnostics && (
+          <DiagnosticsPanel
+            inspectedAddress={
+              scanState.status === 'success' ? scanState.overview.address : null
+            }
+            holdersPnlDiagnosticText={
+              holdersPnlDiagnosticText ??
+              openWalletProfile?.pnl.holdersCountSummaryText ??
+              null
+            }
+            openWalletPnlStatusText={openWalletProfile?.pnl.statusText ?? null}
+          />
+        )}
       </main>
 
       {/* Footer */}
       <footer className="border-t border-slate-800/80 bg-[#0B0F14]">
         <div
-          className="mx-auto flex max-w-5xl flex-col gap-1.5 px-4 py-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between sm:px-6"
+          className="mx-auto flex max-w-5xl items-center justify-between px-4 py-6 text-xs text-slate-400 sm:px-6"
           data-testid="app-footer"
         >
           <span className="font-medium text-slate-300">
-            Data by CoinGecko API. Scores and interpretations are computed by this app, not
-            CoinGecko fields. Not financial advice.
+            Scores, labels and events are computed by this app, not CoinGecko fields. Not financial
+            advice.
           </span>
         </div>
       </footer>

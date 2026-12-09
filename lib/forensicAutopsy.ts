@@ -1,4 +1,3 @@
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   COINGECKO_BASE_URL,
   buildPoolHistoryOhlcvUrl,
@@ -22,7 +21,21 @@ import {
   selectTopPoolsByVolume,
   type MigrationEvent,
 } from './migration.ts';
-import { extractCoinGeckoCoinId } from './scoring.ts';
+import {
+  extractCoinGeckoCoinId,
+  PRICE_MOVE_DEF_CANDLE_OC,
+  PRICE_MOVE_DEF_ROLLING_24H,
+} from './scoring.ts';
+import {
+  EXCEEDS_MODEL_RANGE_TEXT,
+  formatDepthTestPriceChangePct,
+  formatHolderWalletLabel,
+  LIQUIDITY_DEPTH_TEST_DESCRIPTION,
+  LIQUIDITY_DEPTH_TEST_TITLE,
+  type WalletProfileData,
+} from './holders.ts';
+
+export { PRICE_MOVE_DEF_CANDLE_OC, PRICE_MOVE_DEF_ROLLING_24H };
 
 export const AUTOPSY_CACHE_TTL_MS = 300_000; // 5 minutes
 export const MAX_AUTOPSY_EVENTS = 5;
@@ -38,7 +51,8 @@ export type AutopsyEventType =
   | 'volume_dried_up';
 
 export type AutopsyPatternLabel =
-  | 'Sharp pump then collapse'
+  | 'Sharp pump, then large pullback'
+  | 'Sharp pump, pullback (recovered)'
   | 'Volume spikes, price range-bound'
   | 'Gradual decline'
   | 'Volume dried up'
@@ -94,6 +108,15 @@ export interface AutopsyEventItem {
   title: string;
   evidenceChecklist: AutopsyEvidenceItem[];
   zoomWindow: AutopsyZoomWindow;
+  candleOpen?: number;
+  candleClose?: number;
+  candlePctChange?: number;
+  candleWindowLabel?: string;
+  rolling24hLow?: number;
+  rolling24hHigh?: number;
+  rolling24hPctChange?: number;
+  rolling24hLowTimestamp?: number;
+  rolling24hHighTimestamp?: number;
 }
 
 export interface AutopsyNewsArticle {
@@ -129,6 +152,9 @@ export interface TokenAutopsyPayload {
   statusTriggerText: string;
   events: AutopsyEventItem[];
   keyMoments?: MigrationEvent[];
+  migrationEvents?: MigrationEvent[];
+  dailyCandles?: OhlcvCandlePoint[];
+  hourlyCandles?: OhlcvCandlePoint[];
   holdersCount?: number | null;
   top10ConcentrationPct?: number | null;
   summary: AutopsySummaryBlock;
@@ -155,10 +181,10 @@ export type TokenAutopsyOutcome =
     };
 
 const FORBIDDEN_WORDS_REGEX =
-  /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders)\b/i;
+  /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders|collapse|collapsed|collapses|collapsing|dump|dumped|dumps|dumping)\b/i;
 
 const FORBIDDEN_WORDS_REPLACE_REGEX =
-  /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders)\b/gi;
+  /\b(rug\s*pull|rug-pull|rugged|rug|scam|scammed|fraud|fraudulent|insider|insiders|collapse|collapsed|collapses|collapsing|dump|dumped|dumps|dumping)\b/gi;
 
 export function containsForbiddenAutopsyWords(text: string): boolean {
   return FORBIDDEN_WORDS_REGEX.test(text);
@@ -315,6 +341,13 @@ export function formatAutopsyUtcDateTime(
   const hours = String(date.getUTCHours()).padStart(2, '0');
   const minutes = String(date.getUTCMinutes()).padStart(2, '0');
   return `${day} ${month} ${hours}:${minutes} UTC`;
+}
+
+export function formatAutopsyUtcDateTimeShort(
+  input: number | string | null | undefined,
+): string {
+  const full = formatAutopsyUtcDateTime(input);
+  return full === 'n/a' ? full : full.replace(/\s*UTC$/, '');
 }
 
 /**
@@ -675,6 +708,116 @@ interface RawDetectedEvent {
   volumeMultiple: number;
   severityScore: number;
   title: string;
+  candleOpen?: number;
+  candleClose?: number;
+  candlePctChange?: number;
+  candleWindowLabel?: string;
+  rolling24hLow?: number;
+  rolling24hHigh?: number;
+  rolling24hPctChange?: number;
+  rolling24hLowTimestamp?: number;
+  rolling24hHighTimestamp?: number;
+}
+
+export function formatRolling24hMoveLabel(params: {
+  pctChange: number;
+  lowPrice: number;
+  highPrice: number;
+  lowTimestamp: number | string;
+  highTimestamp: number | string;
+}): string {
+  const sign = params.pctChange >= 0 ? '+' : '';
+  const startStr = formatAutopsyUtcDateTimeShort(params.lowTimestamp);
+  const endStr = formatAutopsyUtcDateTime(params.highTimestamp);
+  return `${sign}${params.pctChange.toFixed(1)}% ${PRICE_MOVE_DEF_ROLLING_24H}: ${formatAutopsyPriceUsd(params.lowPrice)} on ${startStr} to ${formatAutopsyPriceUsd(params.highPrice)} on ${endStr}`;
+}
+
+export function formatFlaggedCandleMoveLabel(params: {
+  pctChange: number;
+  windowLabel: string;
+  openPrice: number;
+  closePrice: number;
+  timestamp: number | string;
+  startTimestamp?: number | string;
+}): string {
+  const sign = params.pctChange >= 0 ? '+' : '';
+  const endStr = formatAutopsyUtcDateTime(params.timestamp);
+  const timePhrase =
+    params.startTimestamp !== undefined &&
+    params.startTimestamp !== null &&
+    formatAutopsyUtcDateTimeShort(params.startTimestamp) !==
+      formatAutopsyUtcDateTimeShort(params.timestamp)
+      ? `${formatAutopsyUtcDateTimeShort(params.startTimestamp)} to ${endStr}`
+      : endStr;
+  return `${sign}${params.pctChange.toFixed(1)}% ${PRICE_MOVE_DEF_CANDLE_OC}, ${params.windowLabel} on ${timePhrase}: ${formatAutopsyPriceUsd(params.openPrice)} to ${formatAutopsyPriceUsd(params.closePrice)}`;
+}
+
+export function formatAutopsyEventPriceMove(
+  ev: Pick<
+    AutopsyEventItem,
+    | 'type'
+    | 'timeframe'
+    | 'priceBefore'
+    | 'priceAfter'
+    | 'pctChange'
+    | 'candleOpen'
+    | 'candleClose'
+    | 'candlePctChange'
+    | 'candleWindowLabel'
+    | 'rolling24hLow'
+    | 'rolling24hHigh'
+    | 'rolling24hPctChange'
+    | 'rolling24hLowTimestamp'
+    | 'rolling24hHighTimestamp'
+  > & {
+    timestamp?: number;
+  },
+): string {
+  const cWin =
+    ev.candleWindowLabel ?? (ev.timeframe === 'hour' ? '1h candle' : '1d candle');
+  const defaultEventTs = ev.timestamp ?? ev.rolling24hHighTimestamp ?? 1_765_022_400; // 6 Dec 12:00 UTC fallback if omitted
+
+  if (ev.type === 'pump') {
+    const rLow = ev.rolling24hLow ?? ev.priceBefore;
+    const rHigh = ev.rolling24hHigh ?? ev.priceAfter;
+    const rPct = ev.rolling24hPctChange ?? ev.pctChange;
+    const highTs = ev.rolling24hHighTimestamp ?? defaultEventTs;
+    const lowTs =
+      ev.rolling24hLowTimestamp ??
+      (highTs > TWENTY_FOUR_HOURS_SEC ? highTs - TWENTY_FOUR_HOURS_SEC : highTs);
+    const rollingPart = formatRolling24hMoveLabel({
+      pctChange: rPct,
+      lowPrice: rLow,
+      highPrice: rHigh,
+      lowTimestamp: lowTs,
+      highTimestamp: highTs,
+    });
+
+    const cOpen = ev.candleOpen ?? ev.priceBefore;
+    const cClose = ev.candleClose ?? ev.priceAfter;
+    const cPct =
+      ev.candlePctChange ??
+      (cOpen > 0
+        ? Number((((cClose - cOpen) / cOpen) * 100).toFixed(2))
+        : ev.pctChange);
+    const candlePart = formatFlaggedCandleMoveLabel({
+      pctChange: cPct,
+      windowLabel: cWin,
+      openPrice: cOpen,
+      closePrice: cClose,
+      timestamp: highTs,
+    });
+
+    return `${rollingPart}; ${candlePart}`;
+  }
+
+  return formatFlaggedCandleMoveLabel({
+    pctChange: ev.pctChange,
+    windowLabel: cWin,
+    openPrice: ev.priceBefore,
+    closePrice: ev.priceAfter,
+    timestamp: defaultEventTs,
+  });
 }
 
 export function detectAutopsyEventsFromCandles(
@@ -693,6 +836,10 @@ export function detectAutopsyEventsFromCandles(
 
     let rollingPeakPrice = candle.open > 0 ? candle.open : candle.close;
     let rollingTroughPrice = candle.open > 0 ? candle.open : candle.close;
+    let rollingTroughTimestamp =
+      candle.timestamp > TWENTY_FOUR_HOURS_SEC
+        ? candle.timestamp - TWENTY_FOUR_HOURS_SEC
+        : candle.timestamp;
 
     for (let j = i; j >= 0; j -= 1) {
       const prev = hourlyCandles[j];
@@ -705,8 +852,9 @@ export function detectAutopsyEventsFromCandles(
       if (highCandidate > rollingPeakPrice) {
         rollingPeakPrice = highCandidate;
       }
-      if (lowCandidate > 0 && lowCandidate < rollingTroughPrice) {
+      if (lowCandidate > 0 && lowCandidate <= rollingTroughPrice) {
         rollingTroughPrice = lowCandidate;
+        rollingTroughTimestamp = prev.timestamp;
       }
     }
 
@@ -732,17 +880,42 @@ export function detectAutopsyEventsFromCandles(
             ),
           ),
         );
+        const pBefore = Number(rollingPeakPrice.toPrecision(6));
+        const pAfter = Number(candle.close.toPrecision(6));
+        const cOpen = Number(
+          (candle.open > 0 ? candle.open : rollingPeakPrice).toPrecision(6),
+        );
+        const cPct =
+          cOpen > 0
+            ? Number((((candle.close - cOpen) / cOpen) * 100).toFixed(2))
+            : pctChange;
+        const moveText = formatAutopsyEventPriceMove({
+          type: 'crash',
+          timeframe: 'hour',
+          timestamp: candle.timestamp,
+          priceBefore: pBefore,
+          priceAfter: pAfter,
+          pctChange,
+          candleOpen: cOpen,
+          candleClose: pAfter,
+          candlePctChange: cPct,
+          candleWindowLabel: '1h candle',
+        });
         candidates.push({
           type: 'crash',
           timeframe: 'hour',
           timestamp: candle.timestamp,
           isoDate: candle.isoDate,
-          priceBefore: Number(rollingPeakPrice.toPrecision(6)),
-          priceAfter: Number(candle.close.toPrecision(6)),
+          priceBefore: pBefore,
+          priceAfter: pAfter,
           pctChange,
           volumeMultiple: volMultiple,
           severityScore,
-          title: `Price dropped ${Math.abs(pctChange).toFixed(1)}% from 24h rolling peak (${formatPriceShort(rollingPeakPrice)} → ${formatPriceShort(candle.close)})`,
+          candleOpen: cOpen,
+          candleClose: pAfter,
+          candlePctChange: cPct,
+          candleWindowLabel: '1h candle',
+          title: `Hourly crash: ${moveText}`,
         });
       }
     }
@@ -763,17 +936,59 @@ export function detectAutopsyEventsFromCandles(
             ),
           ),
         );
+        const rLow = Number(rollingTroughPrice.toPrecision(6));
+        const rHigh = Number(
+          Math.max(candle.close, candle.high > 0 ? candle.high : candle.close).toPrecision(6),
+        );
+        const rPct =
+          rLow > 0
+            ? Number((((rHigh - rLow) / rLow) * 100).toFixed(2))
+            : pctChange;
+        const cOpen = Number(
+          (candle.open > 0 ? candle.open : rollingTroughPrice).toPrecision(6),
+        );
+        const cClose = Number(candle.close.toPrecision(6));
+        const cPct =
+          cOpen > 0
+            ? Number((((candle.close - cOpen) / cOpen) * 100).toFixed(2))
+            : pctChange;
+        const moveText = formatAutopsyEventPriceMove({
+          type: 'pump',
+          timeframe: 'hour',
+          timestamp: candle.timestamp,
+          priceBefore: rLow,
+          priceAfter: cClose,
+          pctChange,
+          candleOpen: cOpen,
+          candleClose: cClose,
+          candlePctChange: cPct,
+          candleWindowLabel: '1h candle',
+          rolling24hLow: rLow,
+          rolling24hHigh: rHigh,
+          rolling24hPctChange: rPct,
+          rolling24hLowTimestamp: rollingTroughTimestamp,
+          rolling24hHighTimestamp: candle.timestamp,
+        });
         candidates.push({
           type: 'pump',
           timeframe: 'hour',
           timestamp: candle.timestamp,
           isoDate: candle.isoDate,
-          priceBefore: Number(rollingTroughPrice.toPrecision(6)),
-          priceAfter: Number(candle.close.toPrecision(6)),
+          priceBefore: rLow,
+          priceAfter: cClose,
           pctChange,
           volumeMultiple: volMultiple,
           severityScore,
-          title: `Price rose +${pctChange.toFixed(1)}% within 24h (${formatPriceShort(rollingTroughPrice)} → ${formatPriceShort(candle.close)})`,
+          candleOpen: cOpen,
+          candleClose: cClose,
+          candlePctChange: cPct,
+          candleWindowLabel: '1h candle',
+          rolling24hLow: rLow,
+          rolling24hHigh: rHigh,
+          rolling24hPctChange: rPct,
+          rolling24hLowTimestamp: rollingTroughTimestamp,
+          rolling24hHighTimestamp: candle.timestamp,
+          title: `Hourly pump: ${moveText}`,
         });
       }
     }
@@ -799,17 +1014,35 @@ export function detectAutopsyEventsFromCandles(
           ),
         ),
       );
+      const pBefore = Number(priceBefore.toPrecision(6));
+      const pAfter = Number(candle.close.toPrecision(6));
+      const moveText = formatAutopsyEventPriceMove({
+        type: 'volume_spike',
+        timeframe: 'hour',
+        timestamp: candle.timestamp,
+        priceBefore: pBefore,
+        priceAfter: pAfter,
+        pctChange,
+        candleOpen: pBefore,
+        candleClose: pAfter,
+        candlePctChange: pctChange,
+        candleWindowLabel: '1h candle',
+      });
       candidates.push({
         type: 'volume_spike',
         timeframe: 'hour',
         timestamp: candle.timestamp,
         isoDate: candle.isoDate,
-        priceBefore: Number(priceBefore.toPrecision(6)),
-        priceAfter: Number(candle.close.toPrecision(6)),
+        priceBefore: pBefore,
+        priceAfter: pAfter,
         pctChange,
         volumeMultiple: volMultiple,
         severityScore,
-        title: `Hourly volume spiked to ${volMultiple.toFixed(1)}x trailing median (${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(1)}% price move)`,
+        candleOpen: pBefore,
+        candleClose: pAfter,
+        candlePctChange: pctChange,
+        candleWindowLabel: '1h candle',
+        title: `Hourly volume spiked to ${volMultiple.toFixed(1)}x trailing median (${moveText})`,
       });
     }
   }
@@ -831,6 +1064,12 @@ export function detectAutopsyEventsFromCandles(
       candle.open > 0 ? candle.open : candle.close,
       prevClose > 0 ? prevClose : candle.open,
     );
+    const lowRefTimestamp =
+      i > 0
+        ? dailyCandles[i - 1].timestamp
+        : candle.timestamp > TWENTY_FOUR_HOURS_SEC
+          ? candle.timestamp - TWENTY_FOUR_HOURS_SEC
+          : candle.timestamp;
 
     const trailingMedianVol = computeTrailingMedianVolume(dailyCandles, i, 14);
     const volMultiple =
@@ -854,17 +1093,35 @@ export function detectAutopsyEventsFromCandles(
             ),
           ),
         );
+        const pBefore = Number(highRef.toPrecision(6));
+        const pAfter = Number(candle.close.toPrecision(6));
+        const moveText = formatAutopsyEventPriceMove({
+          type: 'crash',
+          timeframe: 'day',
+          timestamp: candle.timestamp,
+          priceBefore: pBefore,
+          priceAfter: pAfter,
+          pctChange,
+          candleOpen: pBefore,
+          candleClose: pAfter,
+          candlePctChange: pctChange,
+          candleWindowLabel: '1d candle',
+        });
         candidates.push({
           type: 'crash',
           timeframe: 'day',
           timestamp: candle.timestamp,
           isoDate: candle.isoDate,
-          priceBefore: Number(highRef.toPrecision(6)),
-          priceAfter: Number(candle.close.toPrecision(6)),
+          priceBefore: pBefore,
+          priceAfter: pAfter,
           pctChange,
           volumeMultiple: volMultiple,
           severityScore,
-          title: `Daily price dropped ${Math.abs(pctChange).toFixed(1)}% in one daily candle (${formatPriceShort(highRef)} → ${formatPriceShort(candle.close)})`,
+          candleOpen: pBefore,
+          candleClose: pAfter,
+          candlePctChange: pctChange,
+          candleWindowLabel: '1d candle',
+          title: `Daily crash: ${moveText}`,
         });
       }
     }
@@ -885,17 +1142,68 @@ export function detectAutopsyEventsFromCandles(
             ),
           ),
         );
+        const rLow = Number(
+          Math.min(
+            lowRef,
+            candle.low > 0 ? candle.low : lowRef,
+          ).toPrecision(6),
+        );
+        const rHigh = Number(
+          Math.max(
+            candle.close,
+            candle.high > 0 ? candle.high : candle.close,
+          ).toPrecision(6),
+        );
+        const rPct =
+          rLow > 0
+            ? Number((((rHigh - rLow) / rLow) * 100).toFixed(2))
+            : pctChange;
+        const cOpen = Number(
+          (candle.open > 0 ? candle.open : lowRef).toPrecision(6),
+        );
+        const cClose = Number(candle.close.toPrecision(6));
+        const cPct =
+          cOpen > 0
+            ? Number((((candle.close - cOpen) / cOpen) * 100).toFixed(2))
+            : pctChange;
+        const pBefore = Number(lowRef.toPrecision(6));
+        const moveText = formatAutopsyEventPriceMove({
+          type: 'pump',
+          timeframe: 'day',
+          timestamp: candle.timestamp,
+          priceBefore: pBefore,
+          priceAfter: cClose,
+          pctChange,
+          candleOpen: cOpen,
+          candleClose: cClose,
+          candlePctChange: cPct,
+          candleWindowLabel: '1d candle',
+          rolling24hLow: rLow,
+          rolling24hHigh: rHigh,
+          rolling24hPctChange: rPct,
+          rolling24hLowTimestamp: lowRefTimestamp,
+          rolling24hHighTimestamp: candle.timestamp,
+        });
         candidates.push({
           type: 'pump',
           timeframe: 'day',
           timestamp: candle.timestamp,
           isoDate: candle.isoDate,
-          priceBefore: Number(lowRef.toPrecision(6)),
-          priceAfter: Number(candle.close.toPrecision(6)),
+          priceBefore: pBefore,
+          priceAfter: cClose,
           pctChange,
           volumeMultiple: volMultiple,
           severityScore,
-          title: `Daily price rose +${pctChange.toFixed(1)}% within 24h (${formatPriceShort(lowRef)} → ${formatPriceShort(candle.close)})`,
+          candleOpen: cOpen,
+          candleClose: cClose,
+          candlePctChange: cPct,
+          candleWindowLabel: '1d candle',
+          rolling24hLow: rLow,
+          rolling24hHigh: rHigh,
+          rolling24hPctChange: rPct,
+          rolling24hLowTimestamp: lowRefTimestamp,
+          rolling24hHighTimestamp: candle.timestamp,
+          title: `Daily pump: ${moveText}`,
         });
       }
     }
@@ -918,17 +1226,35 @@ export function detectAutopsyEventsFromCandles(
           ),
         ),
       );
+      const pBefore = Number(priceBefore.toPrecision(6));
+      const pAfter = Number(candle.close.toPrecision(6));
+      const moveText = formatAutopsyEventPriceMove({
+        type: 'volume_spike',
+        timeframe: 'day',
+        timestamp: candle.timestamp,
+        priceBefore: pBefore,
+        priceAfter: pAfter,
+        pctChange,
+        candleOpen: pBefore,
+        candleClose: pAfter,
+        candlePctChange: pctChange,
+        candleWindowLabel: '1d candle',
+      });
       candidates.push({
         type: 'volume_spike',
         timeframe: 'day',
         timestamp: candle.timestamp,
         isoDate: candle.isoDate,
-        priceBefore: Number(priceBefore.toPrecision(6)),
-        priceAfter: Number(candle.close.toPrecision(6)),
+        priceBefore: pBefore,
+        priceAfter: pAfter,
         pctChange,
         volumeMultiple: volMultiple,
         severityScore,
-        title: `Daily volume spiked to ${volMultiple.toFixed(1)}x trailing median (${pctChange >= 0 ? '+' : ''}${pctChange.toFixed(1)}% price move)`,
+        candleOpen: pBefore,
+        candleClose: pAfter,
+        candlePctChange: pctChange,
+        candleWindowLabel: '1d candle',
+        title: `Daily volume spiked to ${volMultiple.toFixed(1)}x trailing median (${moveText})`,
       });
     }
 
@@ -959,18 +1285,36 @@ export function detectAutopsyEventsFromCandles(
             Math.round(58 + Math.min(35, (0.1 - ratioToPeak) * 350)),
           ),
         );
+        const pBefore = Number(refPrice.toPrecision(6));
+        const pAfter = Number(candle.close.toPrecision(6));
+        const moveText = formatAutopsyEventPriceMove({
+          type: 'volume_dried_up',
+          timeframe: 'day',
+          timestamp: candle.timestamp,
+          priceBefore: pBefore,
+          priceAfter: pAfter,
+          pctChange,
+          candleOpen: pBefore,
+          candleClose: pAfter,
+          candlePctChange: pctChange,
+          candleWindowLabel: '1d candle',
+        });
 
         candidates.push({
           type: 'volume_dried_up',
           timeframe: 'day',
           timestamp: candle.timestamp,
           isoDate: candle.isoDate,
-          priceBefore: Number(refPrice.toPrecision(6)),
-          priceAfter: Number(candle.close.toPrecision(6)),
+          priceBefore: pBefore,
+          priceAfter: pAfter,
           pctChange,
           volumeMultiple: ratioToPeak,
           severityScore,
-          title: `7-day average volume dried up to ${(ratioToPeak * 100).toFixed(1)}% of earlier peak (<10% threshold)`,
+          candleOpen: pBefore,
+          candleClose: pAfter,
+          candlePctChange: pctChange,
+          candleWindowLabel: '1d candle',
+          title: `7-day average volume dried up to ${(ratioToPeak * 100).toFixed(1)}% of earlier peak (<10% threshold; ${moveText})`,
         });
         currentlyDriedUp = true;
       } else if (earlierPeak7dAvg > 0 && avg7d >= 0.25 * earlierPeak7dAvg) {
@@ -1040,26 +1384,64 @@ export function computePatternAndStatus(
 
   const SEVEN_DAYS_SEC = 7 * 86_400;
 
-  // 1. Check "Sharp pump then collapse":
-  // Price rose 50% or more within 24 hours AND later fell 40% or more from that peak within 7 days.
-  interface PumpCollapseMatch {
+  // 1. Check "Sharp pump, then large pullback" vs "Sharp pump, pullback (recovered)":
+  // "Sharp pump, then large pullback" requires ALL of:
+  // - price rose 50% or more within 24 hours,
+  // - then fell 40% or more from that peak within 7 days,
+  // - AND the latest price is still at least 40% below that peak.
+  // If the 40% drop happened within 7 days but the latest price recovered to within 40% of the peak,
+  // use the label "Sharp pump, pullback (recovered)".
+  interface PumpPullbackMatch {
     pumpPct: number;
-    collapsePct: number;
+    pullbackPct: number;
     priceBeforePump: number;
     peakPrice: number;
-    collapsePrice: number;
+    lowTimestamp: number;
+    peakTimestamp: number;
+    postPeakLow: number;
+    latestPrice: number;
+    latestVsPeakPct: number;
+    stillPulledBack: boolean;
     elapsedDays: number;
+    candleOpen: number;
+    candleClose: number;
+    candlePctChange: number;
+    candleWindowLabel: string;
   }
 
-  let bestPumpCollapse: PumpCollapseMatch | null = null;
+  let bestPumpPullback: PumpPullbackMatch | null = null;
 
-  const checkSeriesForPumpThenCollapse = (
+  const isBetterPumpPullbackCandidate = (
+    candidate: PumpPullbackMatch,
+    current: PumpPullbackMatch | null,
+  ): boolean => {
+    if (!current) return true;
+    if (candidate.stillPulledBack !== current.stillPulledBack) {
+      return candidate.stillPulledBack;
+    }
+    return (
+      Math.abs(candidate.pullbackPct) + candidate.pumpPct >
+      Math.abs(current.pullbackPct) + current.pumpPct
+    );
+  };
+
+  const checkSeriesForPumpThenPullback = (
     series: OhlcvCandlePoint[],
     isHourly: boolean,
   ) => {
+    if (series.length === 0) return;
+    const seriesLatestPrice = series[series.length - 1].close;
+    if (seriesLatestPrice <= 0) return;
+
     for (let i = 0; i < series.length; i += 1) {
       const candle = series[i];
       let troughPrice = candle.open > 0 ? candle.open : candle.close;
+      let troughTimestamp =
+        i > 0
+          ? series[i - 1].timestamp
+          : candle.timestamp > TWENTY_FOUR_HOURS_SEC
+            ? candle.timestamp - TWENTY_FOUR_HOURS_SEC
+            : candle.timestamp;
 
       if (isHourly) {
         const start24h = candle.timestamp - TWENTY_FOUR_HOURS_SEC;
@@ -1070,8 +1452,9 @@ export function computePatternAndStatus(
             prev.low > 0 ? prev.low : prev.close,
             prev.close > 0 ? prev.close : prev.open,
           );
-          if (lowCand > 0 && lowCand < troughPrice) {
+          if (lowCand > 0 && lowCand <= troughPrice) {
             troughPrice = lowCand;
+            troughTimestamp = prev.timestamp;
           }
         }
       } else {
@@ -1089,8 +1472,17 @@ export function computePatternAndStatus(
       const pumpPct = Number((riseRatio * 100).toFixed(1));
       const peakPrice = Math.max(candle.close, candle.high > 0 ? candle.high : candle.close);
       const peakTs = candle.timestamp;
+      const cOpen = candle.open > 0 ? candle.open : troughPrice;
+      const cClose = candle.close;
+      const cPct =
+        cOpen > 0
+          ? Number((((cClose - cOpen) / cOpen) * 100).toFixed(1))
+          : pumpPct;
+      const cWin = isHourly ? '1h candle' : '1d candle';
 
-      // Look ahead within 7 days from that peak for a >= 40% drop from peakPrice
+      // Look ahead within 7 days from that peak for a >= 40% drop from peakPrice,
+      // and find the lowest post-peak close within that 7-day window.
+      let lowestWithin7d: { close: number; elapsedSec: number; dropRatio: number } | null = null;
       for (let k = i + 1; k < series.length; k += 1) {
         const future = series[k];
         const elapsedSec = future.timestamp - peakTs;
@@ -1100,38 +1492,56 @@ export function computePatternAndStatus(
         if (future.close <= 0) continue;
         const dropRatio = (future.close - peakPrice) / peakPrice;
         if (dropRatio <= -0.4) {
-          const collapsePct = Number((dropRatio * 100).toFixed(1));
-          const elapsedDays = Number(Math.max(0.1, elapsedSec / 86_400).toFixed(1));
-          if (
-            !bestPumpCollapse ||
-            Math.abs(collapsePct) + pumpPct >
-              Math.abs(bestPumpCollapse.collapsePct) + bestPumpCollapse.pumpPct
-          ) {
-            bestPumpCollapse = {
-              pumpPct,
-              collapsePct,
-              priceBeforePump: troughPrice,
-              peakPrice,
-              collapsePrice: future.close,
-              elapsedDays,
-            };
+          if (!lowestWithin7d || future.close < lowestWithin7d.close) {
+            lowestWithin7d = { close: future.close, elapsedSec, dropRatio };
           }
+        }
+      }
+
+      if (lowestWithin7d) {
+        const pullbackPct = Number((lowestWithin7d.dropRatio * 100).toFixed(1));
+        const elapsedDays = Number(Math.max(0.1, lowestWithin7d.elapsedSec / 86_400).toFixed(1));
+        const latestVsPeakRatio = (seriesLatestPrice - peakPrice) / peakPrice;
+        const latestVsPeakPct = Number((latestVsPeakRatio * 100).toFixed(1));
+        const stillPulledBack = latestVsPeakRatio <= -0.4 + 1e-9;
+
+        const candidate: PumpPullbackMatch = {
+          pumpPct,
+          pullbackPct,
+          priceBeforePump: troughPrice,
+          peakPrice,
+          lowTimestamp: troughTimestamp,
+          peakTimestamp: peakTs,
+          postPeakLow: lowestWithin7d.close,
+          latestPrice: seriesLatestPrice,
+          latestVsPeakPct,
+          stillPulledBack,
+          elapsedDays,
+          candleOpen: cOpen,
+          candleClose: cClose,
+          candlePctChange: cPct,
+          candleWindowLabel: cWin,
+        };
+
+        if (isBetterPumpPullbackCandidate(candidate, bestPumpPullback)) {
+          bestPumpPullback = candidate;
         }
       }
     }
   };
 
-  checkSeriesForPumpThenCollapse(dailyCandles, false);
-  checkSeriesForPumpThenCollapse(hourlyCandles, true);
+  checkSeriesForPumpThenPullback(dailyCandles, false);
+  checkSeriesForPumpThenPullback(hourlyCandles, true);
 
   // Also check explicit detected pump + crash event pairs within 7 days
-  if (!bestPumpCollapse) {
+  if (!bestPumpPullback) {
     const pumps = detectedEvents.filter((e) => e.type === 'pump' && e.pctChange >= 50);
     const crashes = detectedEvents.filter((e) => e.type === 'crash');
+    const fallbackLatestPrice = primarySeries[primarySeries.length - 1].close;
 
     for (const p of pumps) {
       const peakPrice = Math.max(p.priceAfter, p.priceBefore);
-      if (peakPrice <= 0) continue;
+      if (peakPrice <= 0 || fallbackLatestPrice <= 0) continue;
       for (const c of crashes) {
         const elapsedSec = c.timestamp - p.timestamp;
         if (elapsedSec < 0 || elapsedSec > SEVEN_DAYS_SEC) continue;
@@ -1141,18 +1551,38 @@ export function computePatternAndStatus(
           Number((dropFromPumpPeak * 100).toFixed(1)),
         );
         if (effectiveDropPct <= -40) {
-          bestPumpCollapse = {
-            pumpPct: Number(p.pctChange.toFixed(1)),
-            collapsePct: Number(effectiveDropPct.toFixed(1)),
-            priceBeforePump: p.priceBefore,
-            peakPrice,
-            collapsePrice: c.priceAfter,
+          const latestVsPeakRatio = (fallbackLatestPrice - peakPrice) / peakPrice;
+          const latestVsPeakPct = Number((latestVsPeakRatio * 100).toFixed(1));
+          const stillPulledBack = latestVsPeakRatio <= -0.4 + 1e-9;
+          const peakTs = p.rolling24hHighTimestamp ?? p.timestamp;
+          const lowTs =
+            p.rolling24hLowTimestamp ??
+            (peakTs > TWENTY_FOUR_HOURS_SEC ? peakTs - TWENTY_FOUR_HOURS_SEC : peakTs);
+          const candidate: PumpPullbackMatch = {
+            pumpPct: Number((p.rolling24hPctChange ?? p.pctChange).toFixed(1)),
+            pullbackPct: Number(effectiveDropPct.toFixed(1)),
+            priceBeforePump: p.rolling24hLow ?? p.priceBefore,
+            peakPrice: p.rolling24hHigh ?? peakPrice,
+            lowTimestamp: lowTs,
+            peakTimestamp: peakTs,
+            postPeakLow: c.priceAfter,
+            latestPrice: fallbackLatestPrice,
+            latestVsPeakPct,
+            stillPulledBack,
             elapsedDays: Number(Math.max(0.1, elapsedSec / 86_400).toFixed(1)),
+            candleOpen: p.candleOpen ?? p.priceBefore,
+            candleClose: p.candleClose ?? p.priceAfter,
+            candlePctChange: Number((p.candlePctChange ?? p.pctChange).toFixed(1)),
+            candleWindowLabel:
+              p.candleWindowLabel ?? (p.timeframe === 'hour' ? '1h candle' : '1d candle'),
           };
+          if (isBetterPumpPullbackCandidate(candidate, bestPumpPullback)) {
+            bestPumpPullback = candidate;
+          }
           break;
         }
       }
-      if (bestPumpCollapse) break;
+      if (bestPumpPullback) break;
     }
   }
 
@@ -1166,15 +1596,19 @@ export function computePatternAndStatus(
     minClose > 0 ? Number((maxClose / minClose).toFixed(2)) : 1;
 
   let peakClose = 0;
+  let peakCloseTimestamp = primarySeries[0].timestamp;
   for (let i = 0; i < primarySeries.length; i += 1) {
     const c = primarySeries[i].close;
     if (c > peakClose) {
       peakClose = c;
+      peakCloseTimestamp = primarySeries[i].timestamp;
     }
   }
 
   const firstClose = primarySeries[0].close;
+  const firstTimestamp = primarySeries[0].timestamp;
   const latestClose = primarySeries[primarySeries.length - 1].close;
+  const latestTimestamp = primarySeries[primarySeries.length - 1].timestamp;
   const windowChangeRatio =
     firstClose > 0 ? (latestClose - firstClose) / firstClose : 0;
   const drawdownFromPeak =
@@ -1182,9 +1616,31 @@ export function computePatternAndStatus(
 
   // Compute max 24h price rise across daily and hourly candles + detected pump events
   let max24hPumpPct = 0;
+  let max24hLowPrice = firstClose > 0 ? firstClose : 1;
+  let max24hHighPrice = firstClose > 0 ? firstClose : 1;
+  let max24hLowTimestamp = firstTimestamp;
+  let max24hHighTimestamp = latestTimestamp;
+  let max24hCandleOpen = firstClose > 0 ? firstClose : 1;
+  let max24hCandleClose = firstClose > 0 ? firstClose : 1;
+  let max24hCandlePct = 0;
+  let max24hCandleWin = dailyCandles.length >= 5 ? '1d candle' : '1h candle';
+
   for (const ev of detectedEvents) {
     if (ev.type === 'pump' && ev.pctChange > max24hPumpPct) {
       max24hPumpPct = ev.pctChange;
+      max24hLowPrice = ev.rolling24hLow ?? ev.priceBefore;
+      max24hHighPrice = ev.rolling24hHigh ?? ev.priceAfter;
+      max24hHighTimestamp = ev.rolling24hHighTimestamp ?? ev.timestamp;
+      max24hLowTimestamp =
+        ev.rolling24hLowTimestamp ??
+        (max24hHighTimestamp > TWENTY_FOUR_HOURS_SEC
+          ? max24hHighTimestamp - TWENTY_FOUR_HOURS_SEC
+          : max24hHighTimestamp);
+      max24hCandleOpen = ev.candleOpen ?? ev.priceBefore;
+      max24hCandleClose = ev.candleClose ?? ev.priceAfter;
+      max24hCandlePct = ev.candlePctChange ?? ev.pctChange;
+      max24hCandleWin =
+        ev.candleWindowLabel ?? (ev.timeframe === 'hour' ? '1h candle' : '1d candle');
     }
   }
   for (let i = 0; i < dailyCandles.length; i += 1) {
@@ -1194,15 +1650,38 @@ export function computePatternAndStatus(
       c.open > 0 ? c.open : c.close,
       prevClose > 0 ? prevClose : c.open,
     );
+    const lowRefTs =
+      i > 0
+        ? dailyCandles[i - 1].timestamp
+        : c.timestamp > TWENTY_FOUR_HOURS_SEC
+          ? c.timestamp - TWENTY_FOUR_HOURS_SEC
+          : c.timestamp;
     if (lowRef > 0 && c.close > 0) {
       const pct = ((c.close - lowRef) / lowRef) * 100;
-      if (pct > max24hPumpPct) max24hPumpPct = pct;
+      if (pct > max24hPumpPct) {
+        max24hPumpPct = pct;
+        max24hLowPrice = lowRef;
+        max24hHighPrice = c.close;
+        max24hLowTimestamp = lowRefTs;
+        max24hHighTimestamp = c.timestamp;
+        max24hCandleOpen = c.open > 0 ? c.open : lowRef;
+        max24hCandleClose = c.close;
+        max24hCandlePct =
+          max24hCandleOpen > 0
+            ? ((c.close - max24hCandleOpen) / max24hCandleOpen) * 100
+            : pct;
+        max24hCandleWin = '1d candle';
+      }
     }
   }
   for (let i = 0; i < hourlyCandles.length; i += 1) {
     const c = hourlyCandles[i];
     const start24h = c.timestamp - TWENTY_FOUR_HOURS_SEC;
     let trough = c.open > 0 ? c.open : c.close;
+    let troughTs =
+      c.timestamp > TWENTY_FOUR_HOURS_SEC
+        ? c.timestamp - TWENTY_FOUR_HOURS_SEC
+        : c.timestamp;
     for (let j = i; j >= 0; j -= 1) {
       const prev = hourlyCandles[j];
       if (prev.timestamp < start24h) break;
@@ -1210,22 +1689,51 @@ export function computePatternAndStatus(
         prev.low > 0 ? prev.low : prev.close,
         prev.close > 0 ? prev.close : prev.open,
       );
-      if (lowCand > 0 && lowCand < trough) trough = lowCand;
+      if (lowCand > 0 && lowCand <= trough) {
+        trough = lowCand;
+        troughTs = prev.timestamp;
+      }
     }
     if (trough > 0 && c.close > 0) {
       const pct = ((c.close - trough) / trough) * 100;
-      if (pct > max24hPumpPct) max24hPumpPct = pct;
+      if (pct > max24hPumpPct) {
+        max24hPumpPct = pct;
+        max24hLowPrice = trough;
+        max24hHighPrice = c.close;
+        max24hLowTimestamp = troughTs;
+        max24hHighTimestamp = c.timestamp;
+        max24hCandleOpen = c.open > 0 ? c.open : trough;
+        max24hCandleClose = c.close;
+        max24hCandlePct =
+          max24hCandleOpen > 0
+            ? ((c.close - max24hCandleOpen) / max24hCandleOpen) * 100
+            : pct;
+        max24hCandleWin = '1h candle';
+      }
     }
   }
   max24hPumpPct = Number(max24hPumpPct.toFixed(1));
+  max24hCandlePct = Number(max24hCandlePct.toFixed(1));
   const hasSharpPriceSpike = max24hPumpPct >= 50;
 
   // Check volume spikes across detectedEvents and candles
   const volumeSpikeEvents = detectedEvents.filter((e) => e.type === 'volume_spike');
   let maxVolumeSpikeMultiple = 0;
+  let spikeCandleOpen = firstClose > 0 ? firstClose : 1;
+  let spikeCandleClose = latestClose > 0 ? latestClose : 1;
+  let spikeCandlePct = 0;
+  let spikeCandleWin = dailyCandles.length >= 5 ? '1d candle' : '1h candle';
+  let spikeCandleTimestamp = latestTimestamp;
+
   for (const ev of volumeSpikeEvents) {
     if (ev.volumeMultiple > maxVolumeSpikeMultiple) {
       maxVolumeSpikeMultiple = ev.volumeMultiple;
+      spikeCandleOpen = ev.candleOpen ?? ev.priceBefore;
+      spikeCandleClose = ev.candleClose ?? ev.priceAfter;
+      spikeCandlePct = Number((ev.candlePctChange ?? ev.pctChange).toFixed(1));
+      spikeCandleWin =
+        ev.candleWindowLabel ?? (ev.timeframe === 'hour' ? '1h candle' : '1d candle');
+      spikeCandleTimestamp = ev.timestamp;
     }
   }
   for (let i = 3; i < dailyCandles.length; i += 1) {
@@ -1234,6 +1742,14 @@ export function computePatternAndStatus(
       const mult = dailyCandles[i].volumeUsd / med;
       if (mult >= 5 && mult > maxVolumeSpikeMultiple) {
         maxVolumeSpikeMultiple = Number(mult.toFixed(2));
+        const c = dailyCandles[i];
+        const pBefore = i > 0 && dailyCandles[i - 1].close > 0 ? dailyCandles[i - 1].close : c.open;
+        spikeCandleOpen = pBefore;
+        spikeCandleClose = c.close;
+        spikeCandlePct =
+          pBefore > 0 ? Number((((c.close - pBefore) / pBefore) * 100).toFixed(1)) : 0;
+        spikeCandleWin = '1d candle';
+        spikeCandleTimestamp = c.timestamp;
       }
     }
   }
@@ -1243,6 +1759,14 @@ export function computePatternAndStatus(
       const mult = hourlyCandles[i].volumeUsd / med;
       if (mult >= 5 && mult > maxVolumeSpikeMultiple) {
         maxVolumeSpikeMultiple = Number(mult.toFixed(2));
+        const c = hourlyCandles[i];
+        const pBefore = i > 0 && hourlyCandles[i - 1].close > 0 ? hourlyCandles[i - 1].close : c.open;
+        spikeCandleOpen = pBefore;
+        spikeCandleClose = c.close;
+        spikeCandlePct =
+          pBefore > 0 ? Number((((c.close - pBefore) / pBefore) * 100).toFixed(1)) : 0;
+        spikeCandleWin = '1h candle';
+        spikeCandleTimestamp = c.timestamp;
       }
     }
   }
@@ -1269,16 +1793,62 @@ export function computePatternAndStatus(
     earlierPeak7dVol > 0 &&
     latest7dVol < 0.1 * earlierPeak7dVol;
 
+  const primaryWindowLabel =
+    dailyCandles.length >= 5
+      ? `${dailyCandles.length}d window`
+      : `${hourlyCandles.length}h window`;
+  const max24hPumpLabel = `${formatRolling24hMoveLabel({
+    pctChange: max24hPumpPct,
+    lowPrice: max24hLowPrice,
+    highPrice: max24hHighPrice,
+    lowTimestamp: max24hLowTimestamp,
+    highTimestamp: max24hHighTimestamp,
+  })}; ${formatFlaggedCandleMoveLabel({
+    pctChange: max24hCandlePct,
+    windowLabel: max24hCandleWin,
+    openPrice: max24hCandleOpen,
+    closePrice: max24hCandleClose,
+    timestamp: max24hHighTimestamp,
+  })}`;
+
   let patternLabel: AutopsyPatternLabel;
   let patternTriggerText: string;
 
-  if (bestPumpCollapse) {
-    const match: PumpCollapseMatch = bestPumpCollapse;
-    patternLabel = 'Sharp pump then collapse';
-    patternTriggerText = `24h rise +${match.pumpPct.toFixed(1)}% (${formatAutopsyPriceUsd(match.priceBeforePump)} → ${formatAutopsyPriceUsd(match.peakPrice)}), then ${match.collapsePct.toFixed(1)}% from peak to ${formatAutopsyPriceUsd(match.collapsePrice)} within ${match.elapsedDays}d (≤7d).`;
+  if (bestPumpPullback) {
+    const match: PumpPullbackMatch = bestPumpPullback;
+    patternLabel = match.stillPulledBack
+      ? 'Sharp pump, then large pullback'
+      : 'Sharp pump, pullback (recovered)';
+    const latestVsPeakSign = match.latestVsPeakPct > 0 ? '+' : '';
+    const prePumpMultiple =
+      match.priceBeforePump > 0
+        ? (match.latestPrice / match.priceBeforePump).toFixed(1)
+        : '1.0';
+    const rollingPart = formatRolling24hMoveLabel({
+      pctChange: match.pumpPct,
+      lowPrice: match.priceBeforePump,
+      highPrice: match.peakPrice,
+      lowTimestamp: match.lowTimestamp,
+      highTimestamp: match.peakTimestamp,
+    });
+    const candlePart = formatFlaggedCandleMoveLabel({
+      pctChange: match.candlePctChange,
+      windowLabel: match.candleWindowLabel,
+      openPrice: match.candleOpen,
+      closePrice: match.candleClose,
+      timestamp: match.peakTimestamp,
+    });
+    patternTriggerText = `${rollingPart}; ${candlePart}; peak price ${formatAutopsyPriceUsd(match.peakPrice)}, post-peak low ${formatAutopsyPriceUsd(match.postPeakLow)} (${match.pullbackPct.toFixed(1)}% within ${match.elapsedDays}d), latest price ${formatAutopsyPriceUsd(match.latestPrice)} (${latestVsPeakSign}${match.latestVsPeakPct.toFixed(1)}% vs peak; latest price is ${prePumpMultiple}x the pre-pump low).`;
   } else if (hasVolumeSpikes && priceRangeMultiple <= 2.0) {
     patternLabel = 'Volume spikes, price range-bound';
-    patternTriggerText = `Max volume spike ${maxVolumeSpikeMultiple.toFixed(1)}x median (≥5x); window price range ${priceRangeMultiple.toFixed(2)}x (${formatAutopsyPriceUsd(minClose)} – ${formatAutopsyPriceUsd(maxClose)}, ≤2.00x).`;
+    const spikeMoveLabel = formatFlaggedCandleMoveLabel({
+      pctChange: spikeCandlePct,
+      windowLabel: spikeCandleWin,
+      openPrice: spikeCandleOpen,
+      closePrice: spikeCandleClose,
+      timestamp: spikeCandleTimestamp,
+    });
+    patternTriggerText = `Max volume spike ${maxVolumeSpikeMultiple.toFixed(1)}x median (≥5x, ${spikeMoveLabel}); window price range ${priceRangeMultiple.toFixed(2)}x (low ${formatAutopsyPriceUsd(minClose)} to high ${formatAutopsyPriceUsd(maxClose)}, ≤2.00x); ${max24hPumpLabel}.`;
   } else if (
     (windowChangeRatio <= -0.3 || drawdownFromPeak <= -0.3) &&
     !hasSharpPriceSpike
@@ -1286,14 +1856,31 @@ export function computePatternAndStatus(
     patternLabel = 'Gradual decline';
     const useNetWindow = windowChangeRatio <= -0.3;
     const refStartPrice = useNetWindow ? firstClose : peakClose;
+    const refStartTs = useNetWindow ? firstTimestamp : peakCloseTimestamp;
     const fallPct = Number(
       (((latestClose - refStartPrice) / refStartPrice) * 100).toFixed(1),
     );
-    patternTriggerText = `Price changed ${fallPct.toFixed(1)}% over window (${formatAutopsyPriceUsd(refStartPrice)} → ${formatAutopsyPriceUsd(latestClose)}); max 24h price rise +${max24hPumpPct.toFixed(1)}% (<50%).`;
+    const windowMoveLabel = formatFlaggedCandleMoveLabel({
+      pctChange: fallPct,
+      windowLabel: primaryWindowLabel,
+      openPrice: refStartPrice,
+      closePrice: latestClose,
+      startTimestamp: refStartTs,
+      timestamp: latestTimestamp,
+    });
+    patternTriggerText = `Price changed ${windowMoveLabel}; ${max24hPumpLabel} (<50%).`;
   } else {
     patternLabel = 'Stable';
     const netPct = Number((windowChangeRatio * 100).toFixed(1));
-    patternTriggerText = `Window price change ${netPct >= 0 ? '+' : ''}${netPct.toFixed(1)}% (${formatAutopsyPriceUsd(firstClose)} → ${formatAutopsyPriceUsd(latestClose)}), ${priceRangeMultiple.toFixed(2)}x range (${formatAutopsyPriceUsd(minClose)} – ${formatAutopsyPriceUsd(maxClose)}), max 24h rise +${max24hPumpPct.toFixed(1)}%.`;
+    const windowMoveLabel = formatFlaggedCandleMoveLabel({
+      pctChange: netPct,
+      windowLabel: primaryWindowLabel,
+      openPrice: firstClose,
+      closePrice: latestClose,
+      startTimestamp: firstTimestamp,
+      timestamp: latestTimestamp,
+    });
+    patternTriggerText = `Window price change ${windowMoveLabel}, ${priceRangeMultiple.toFixed(2)}x range (low ${formatAutopsyPriceUsd(minClose)} to high ${formatAutopsyPriceUsd(maxClose)}), ${max24hPumpLabel}.`;
   }
 
   let poolStatus: AutopsyPoolStatus;
@@ -1375,7 +1962,8 @@ export function buildRuleBasedAutopsySummary(params: {
           ? 'volume spike'
           : 'volume dry-up';
 
-  const sentence2 = `The highest-severity event (severity ${top.severityScore}/100) was a ${typeLabel} on ${dateStr} where price moved ${top.pctChange >= 0 ? '+' : ''}${top.pctChange.toFixed(1)}% (${formatAutopsyPriceUsd(top.priceBefore)} to ${formatAutopsyPriceUsd(top.priceAfter)}) at ${top.volumeMultiple.toFixed(2)}x reference volume.`;
+  const priceMoveLabeled = formatAutopsyEventPriceMove(top);
+  const sentence2 = `The highest-severity event (severity ${top.severityScore}/100) was a ${typeLabel} on ${dateStr} where price moved ${priceMoveLabeled} at ${top.volumeMultiple.toFixed(2)}x reference volume.`;
 
   const foundFactors = top.evidenceChecklist
     .filter((item) => item.status === 'Found')
@@ -1435,6 +2023,7 @@ export async function generateGeminiAutopsySummary(
       priceBefore: number | string;
       priceAfter: number | string;
       pctChange: number;
+      priceMoveDefinition?: string;
       volumeMultiple: number;
       severityScore: number;
       evidenceChecklist: {
@@ -1471,10 +2060,11 @@ export async function generateGeminiAutopsySummary(
   const systemInstruction = [
     'Write a 3-sentence plain-English summary in English of the provided pool autopsy JSON.',
     `Include the exact labeled phrases "Price: ${eventsPayloadForGemini.patternLabel}" and "Volume: ${eventsPayloadForGemini.poolStatus}" in the first sentence.`,
+    `Always label every price-move percentage with its exact definition from priceMoveDefinition ("${PRICE_MOVE_DEF_ROLLING_24H}" and/or "${PRICE_MOVE_DEF_CANDLE_OC}"), including the window and start/end prices.`,
     'Use ONLY the exact numbers given in the JSON. Never invent numbers, dates, or causes, and never predict future prices.',
     'Note that only new pools of this token (where this token is the base token) can be Found, whereas new pools of other tokens paired with this token (where this token is the quote token) are Not informative.',
     'Format all timestamps as "3 Dec 18:00 UTC" (never raw ISO dates) and use the readable decimal prices exactly as given (never scientific notation or long unrounded decimals).',
-    'NEVER use the words rug pull, rug, scam, fraud, or insider under any circumstances.',
+    'NEVER use the words rug pull, rug, scam, fraud, insider, or collapse under any circumstances.',
     'Keep the tone neutral and factual, noting only what the data recorded.',
   ].join(' ');
 
@@ -1482,6 +2072,9 @@ export async function generateGeminiAutopsySummary(
     if (options.generateImpl) {
       return options.generateImpl(serializedJson);
     }
+    const { GoogleGenAI, ThinkingLevel } = await import(
+      /* webpackIgnore: true */ '@google/genai'
+    );
     const ai = new GoogleGenAI({
       apiKey: apiKey!,
       httpOptions: {
@@ -1535,6 +2128,19 @@ export async function generateGeminiAutopsySummary(
           source: 'rule_based',
           ruleBasedText: ruleBasedFallback,
           error: 'Summary filtered by safety wording check; showing rule-based summary.',
+        };
+      }
+
+      if (
+        eventsPayloadForGemini.events.length > 0 &&
+        !cleaned.includes(PRICE_MOVE_DEF_ROLLING_24H) &&
+        !cleaned.includes(PRICE_MOVE_DEF_CANDLE_OC)
+      ) {
+        return {
+          text: ruleBasedFallback,
+          source: 'rule_based',
+          ruleBasedText: ruleBasedFallback,
+          error: 'Summary omitted required price-move definitions; showing rule-based summary.',
         };
       }
 
@@ -1697,6 +2303,9 @@ export async function fetchTokenAutopsy(
           'No daily candles available (at least 14 days required to compare 7-day average volume).',
         events: [],
         keyMoments: [],
+        migrationEvents: [],
+        dailyCandles: [],
+        hourlyCandles: [],
         holdersCount,
         top10ConcentrationPct,
         summary: {
@@ -1853,6 +2462,23 @@ export async function fetchTokenAutopsy(
       title: ev.title,
       evidenceChecklist,
       zoomWindow,
+      ...(ev.candleOpen !== undefined ? { candleOpen: ev.candleOpen } : {}),
+      ...(ev.candleClose !== undefined ? { candleClose: ev.candleClose } : {}),
+      ...(ev.candlePctChange !== undefined ? { candlePctChange: ev.candlePctChange } : {}),
+      ...(ev.candleWindowLabel !== undefined
+        ? { candleWindowLabel: ev.candleWindowLabel }
+        : {}),
+      ...(ev.rolling24hLow !== undefined ? { rolling24hLow: ev.rolling24hLow } : {}),
+      ...(ev.rolling24hHigh !== undefined ? { rolling24hHigh: ev.rolling24hHigh } : {}),
+      ...(ev.rolling24hPctChange !== undefined
+        ? { rolling24hPctChange: ev.rolling24hPctChange }
+        : {}),
+      ...(ev.rolling24hLowTimestamp !== undefined
+        ? { rolling24hLowTimestamp: ev.rolling24hLowTimestamp }
+        : {}),
+      ...(ev.rolling24hHighTimestamp !== undefined
+        ? { rolling24hHighTimestamp: ev.rolling24hHighTimestamp }
+        : {}),
     };
   });
 
@@ -1882,6 +2508,7 @@ export async function fetchTokenAutopsy(
             priceBefore: formatAutopsyPriceUsd(ev.priceBefore),
             priceAfter: formatAutopsyPriceUsd(ev.priceAfter),
             pctChange: ev.pctChange,
+            priceMoveDefinition: formatAutopsyEventPriceMove(ev),
             volumeMultiple: ev.volumeMultiple,
             severityScore: ev.severityScore,
             evidenceChecklist: ev.evidenceChecklist.map((c) => ({
@@ -1916,6 +2543,9 @@ export async function fetchTokenAutopsy(
       statusTriggerText,
       events,
       keyMoments,
+      migrationEvents,
+      dailyCandles,
+      hourlyCandles,
       holdersCount,
       top10ConcentrationPct,
       summary,
@@ -2012,10 +2642,158 @@ export interface AutopsyTokenStoryReportOptions {
     detailText?: string;
     noteText?: string;
   } | null;
+  walletProfile?: WalletProfileData | null;
 }
 
+function formatReportTokenAmount(amount: number | null | undefined): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) {
+    return 'Unavailable';
+  }
+  if (amount >= 1_000_000_000) {
+    return `${(amount / 1_000_000_000).toFixed(2)}B`;
+  }
+  if (amount >= 1_000_000) {
+    return `${(amount / 1_000_000).toFixed(2)}M`;
+  }
+  if (amount >= 1_000) {
+    return amount.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  }
+  return amount.toLocaleString('en-US', { maximumFractionDigits: 4 });
+}
+
+function formatReportUsdValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 'Unavailable';
+  }
+  const abs = Math.abs(value);
+  const sign = value < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000_000 * 1000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+function formatSignedReportUsdValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 'Unavailable';
+  }
+  const prefix = value > 0 ? '+' : '';
+  return `${prefix}${formatReportUsdValue(value)}`;
+}
+
+function formatSignedReportPctValue(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return 'Unavailable';
+  }
+  const prefix = value > 0 ? '+' : '';
+  return `${prefix}${value.toFixed(2)}%`;
+}
+
+export function buildWalletProfileReportLines(wp: WalletProfileData): string[] {
+  const safeShortAddr = stripForbiddenAutopsyWords(wp.shortAddress);
+  const walletLabel = stripForbiddenAutopsyWords(formatHolderWalletLabel(wp.label));
+  const amountStr = formatReportTokenAmount(wp.holding.tokenAmount);
+  const usdStr = formatReportUsdValue(wp.holding.valueUsd);
+  const supplyPctStr =
+    wp.holding.supplyPct !== null && Number.isFinite(wp.holding.supplyPct)
+      ? `${wp.holding.supplyPct.toFixed(2)}%`
+      : 'Unavailable';
+
+  const lines: string[] = [
+    `Wallet Profile (Rank #${wp.rank} · ${safeShortAddr} · ${walletLabel}):`,
+    `- Current holding: ${amountStr} tokens (${usdStr}, ${supplyPctStr} of supply; source: ${stripForbiddenAutopsyWords(wp.holding.source)})`,
+  ];
+
+  if (!wp.pnl.pnlDetailsAvailable) {
+    const statusText = stripForbiddenAutopsyWords(wp.pnl.statusText);
+    const countText = stripForbiddenAutopsyWords(wp.pnl.holdersCountSummaryText);
+    const extraCount =
+      countText && countText !== statusText ? `; ${countText}` : '';
+    lines.push(
+      `- PnL: ${statusText} (source: ${stripForbiddenAutopsyWords(wp.pnl.source)}${extraCount})`,
+    );
+  } else {
+    const realizedUsdStr = formatSignedReportUsdValue(wp.pnl.realizedPnlUsd);
+    const realizedPctStr = formatSignedReportPctValue(wp.pnl.realizedPnlPct);
+    const unrealizedUsdStr = formatSignedReportUsdValue(wp.pnl.unrealizedPnlUsd);
+    const unrealizedPctStr = formatSignedReportPctValue(wp.pnl.unrealizedPnlPct);
+    const statusText = stripForbiddenAutopsyWords(wp.pnl.statusText);
+    lines.push(
+      `- PnL: Realized ${realizedUsdStr} (${realizedPctStr}), Unrealized ${unrealizedUsdStr} (${unrealizedPctStr}) (${statusText}; source: ${stripForbiddenAutopsyWords(wp.pnl.source)})`,
+    );
+  }
+
+  if (wp.sellImpact.status === 'labeled_account') {
+    lines.push(
+      `- ${LIQUIDITY_DEPTH_TEST_TITLE}: Labeled account (${walletLabel}). ${LIQUIDITY_DEPTH_TEST_DESCRIPTION}`,
+    );
+  } else if (wp.sellImpact.status === 'unavailable') {
+    lines.push(
+      `- ${LIQUIDITY_DEPTH_TEST_TITLE}: Unavailable. ${LIQUIDITY_DEPTH_TEST_DESCRIPTION}`,
+    );
+  } else {
+    const combinedLiqStr = formatReportUsdValue(wp.sellImpact.combinedLiquidityUsd);
+    const poolsCount = wp.sellImpact.poolsCount;
+    const poolsLabel = `${poolsCount} pool${poolsCount === 1 ? '' : 's'}`;
+    const liqText = wp.sellImpact.holdingToLiquidityText
+      ? `${stripForbiddenAutopsyWords(wp.sellImpact.holdingToLiquidityText)}`
+      : '';
+    const volText = wp.sellImpact.holdingToVolume24hText
+      ? `; ${stripForbiddenAutopsyWords(wp.sellImpact.holdingToVolume24hText)}`
+      : '';
+    const row100 = wp.sellImpact.rows.find((r) => r.percentageSold === 100);
+    if (row100) {
+      if (row100.exceedsModelRange) {
+        const rangeText = stripForbiddenAutopsyWords(
+          row100.notMeaningfulText ?? EXCEEDS_MODEL_RANGE_TEXT,
+        );
+        const sentenceText = wp.sellImpact.exceedsModelRangeSentence
+          ? ` ${stripForbiddenAutopsyWords(wp.sellImpact.exceedsModelRangeSentence)}`
+          : '';
+        lines.push(
+          `- ${LIQUIDITY_DEPTH_TEST_TITLE}: ${LIQUIDITY_DEPTH_TEST_DESCRIPTION} Combined liquidity L = ${combinedLiqStr} across ${poolsLabel} (${liqText}${volText}). 100% of holding (${usdStr}): ${rangeText}.${sentenceText} ${stripForbiddenAutopsyWords(wp.sellImpact.note)}`,
+        );
+      } else {
+        const priceChangeStr =
+          row100.estimatedPriceChangeDisplay ||
+          (row100.estimatedPriceChangePct !== null
+            ? formatDepthTestPriceChangePct(row100.estimatedPriceChangePct)
+            : 'Unavailable');
+        const proceedsStr = formatReportUsdValue(row100.estimatedProceedsUsd);
+        const sentenceText = wp.sellImpact.exceedsModelRangeSentence
+          ? ` ${stripForbiddenAutopsyWords(wp.sellImpact.exceedsModelRangeSentence)}`
+          : '';
+        lines.push(
+          `- ${LIQUIDITY_DEPTH_TEST_TITLE}: ${LIQUIDITY_DEPTH_TEST_DESCRIPTION} Combined liquidity L = ${combinedLiqStr} across ${poolsLabel} (${liqText}${volText}). 100% of holding (${usdStr}): estimated price change ${priceChangeStr}, estimated proceeds ${proceedsStr}.${sentenceText} ${stripForbiddenAutopsyWords(wp.sellImpact.note)}`,
+        );
+      }
+    } else {
+      lines.push(
+        `- ${LIQUIDITY_DEPTH_TEST_TITLE}: Unavailable. ${LIQUIDITY_DEPTH_TEST_DESCRIPTION}`,
+      );
+    }
+  }
+
+  lines.push(`- ${stripForbiddenAutopsyWords(wp.intentLine)}`);
+  return lines;
+}
+
+export const COINGECKO_API_ATTRIBUTION_TEXT = 'Powered by CoinGecko API';
+export const COINGECKO_API_ATTRIBUTION_URL =
+  'https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral';
+export const GECKOTERMINAL_ATTRIBUTION_TEXT =
+  'On-chain data provided by GeckoTerminal';
+export const GECKOTERMINAL_ATTRIBUTION_URL =
+  'https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral';
+export const TAB_ATTRIBUTION_LINE_TEXT =
+  'Powered by CoinGecko API · On-chain data provided by GeckoTerminal';
+export const INDEPENDENCE_STATEMENT_TEXT =
+  'Pool Autopsy Studio is an independent project, not affiliated with or endorsed by CoinGecko or GeckoTerminal.';
+export const PAGE_FOOTER_DISCLAIMER_TEXT =
+  'Scores, labels and events are computed by this app, not CoinGecko fields. Not financial advice.';
+
 export const AUTOPSY_REPORT_FOOTER_LINE =
-  'Analysis by Pool Autopsy Studio. Data by CoinGecko API. Not financial advice.';
+  'Powered by CoinGecko API (https://www.coingecko.com/en/api/). On-chain data provided by GeckoTerminal. Analysis by Pool Autopsy Studio. Not financial advice.';
 
 export const AUTOPSY_SHARE_X_MAX_CHARS = 270;
 
@@ -2152,6 +2930,10 @@ export function buildAutopsyTokenStoryReport(
     lines.push(`Concentrated holdings: ${detail} ${note}`.trim());
   }
 
+  if (options.walletProfile) {
+    lines.push(...buildWalletProfileReportLines(options.walletProfile));
+  }
+
   const topTwoEvents = autopsy.events.slice(0, 2);
   if (topTwoEvents.length === 0) {
     lines.push('Top detected events: None triggered in the available OHLCV window.');
@@ -2161,13 +2943,11 @@ export function buildAutopsyTokenStoryReport(
       const ev = topTwoEvents[idx];
       const typeLabel = formatEventTypeHumanLabel(ev.type);
       const dateStr = formatAutopsyUtcDateTime(ev.timestamp);
-      const priceBeforeStr = formatAutopsyPriceUsd(ev.priceBefore);
-      const priceAfterStr = formatAutopsyPriceUsd(ev.priceAfter);
-      const pctStr = `${ev.pctChange >= 0 ? '+' : ''}${ev.pctChange.toFixed(1)}%`;
+      const priceMoveLabeled = formatAutopsyEventPriceMove(ev);
       const volStr = `${ev.volumeMultiple.toFixed(2)}x`;
 
       lines.push(
-        `${idx + 1}. ${typeLabel} on ${dateStr}: ${priceBeforeStr} -> ${priceAfterStr} (${pctStr}, ${volStr} volume multiple, severity ${ev.severityScore}/100 (app-computed score))`,
+        `${idx + 1}. ${typeLabel} on ${dateStr}: ${priceMoveLabeled} (${volStr} volume multiple, severity ${ev.severityScore}/100 (app-computed score))`,
       );
 
       // Only include evidence items whose status is strictly "Found"
@@ -2197,7 +2977,7 @@ export interface AutopsyShareOnXOptions {
  * - Token name (and symbol)
  * - One key finding from the computed results (using only numbers computed by the app)
  * - Link to the current page
- * - Tags: @coingecko_api @superteam
+ * - "Powered by CoinGecko API" and tags: @coingecko_api @superteam
  */
 export function buildAutopsyShareOnXText(
   autopsy: TokenAutopsyPayload,
@@ -2224,46 +3004,82 @@ export function buildAutopsyShareOnXText(
       ? window.location.href
       : `http://localhost:${fallbackPort}`)
   ).trim();
-  const tags = '@coingecko_api @superteam';
 
-  let finding: string;
+  let shortPageUrl = pageUrl;
+  try {
+    const parsedUrl = new URL(pageUrl);
+    shortPageUrl = `${parsedUrl.origin}${parsedUrl.pathname}`;
+  } catch {
+    shortPageUrl = pageUrl.split('?')[0] || pageUrl;
+  }
+
+  const requiredAttributionAndTags = `${COINGECKO_API_ATTRIBUTION_TEXT} @coingecko_api @superteam`;
+
+  let fullFinding: string;
+  let compactFinding: string;
+  let shortFinding: string;
+  let ultraShortFinding: string;
+
   if (autopsy.events.length > 0) {
     const top = autopsy.events[0];
     const typeLabel = formatEventTypeHumanLabel(top.type);
-    const dateStr = formatAutopsyUtcDateTime(top.timestamp);
-    const pctStr = `${top.pctChange >= 0 ? '+' : ''}${top.pctChange.toFixed(1)}%`;
+    const fullMoveLabeled = formatAutopsyEventPriceMove(top);
+    const primaryMoveLabeled = fullMoveLabeled.split('; ')[0] || fullMoveLabeled;
     const volStr = `${top.volumeMultiple.toFixed(1)}x vol`;
-    finding = `${typeLabel} (${pctStr}, ${volStr}) on ${dateStr}; Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus}`;
+    fullFinding = stripForbiddenAutopsyWords(
+      `${typeLabel}: ${fullMoveLabeled} (${volStr}); Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus}`,
+    );
+    compactFinding = stripForbiddenAutopsyWords(
+      `${typeLabel}: ${fullMoveLabeled} (${volStr})`,
+    );
+    shortFinding = stripForbiddenAutopsyWords(
+      `${typeLabel}: ${primaryMoveLabeled} (${volStr})`,
+    );
+    ultraShortFinding = stripForbiddenAutopsyWords(primaryMoveLabeled);
   } else {
-    finding = `Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus} (${autopsy.historyDays}d OHLCV, ${autopsy.availablePools.length} pools)`;
-  }
-  finding = stripForbiddenAutopsyWords(finding);
-
-  const composePost = (header: string, bodyFinding: string): string =>
-    `${header}: ${bodyFinding}\n${pageUrl} ${tags}`;
-
-  let post = composePost(tokenHeader, finding);
-  if (post.length < AUTOPSY_SHARE_X_MAX_CHARS) {
-    return post;
-  }
-
-  // If a long URL or token name pushes length >= 270, use a compact finding with computed numbers
-  const compactFinding =
-    autopsy.events.length > 0
-      ? `${formatEventTypeHumanLabel(autopsy.events[0].type)} ${autopsy.events[0].pctChange >= 0 ? '+' : ''}${autopsy.events[0].pctChange.toFixed(1)}% (${autopsy.events[0].volumeMultiple.toFixed(1)}x vol)`
-      : `Price: ${autopsy.patternLabel} (${autopsy.historyDays}d)`;
-  post = composePost(tokenHeader, stripForbiddenAutopsyWords(compactFinding));
-  if (post.length < AUTOPSY_SHARE_X_MAX_CHARS) {
-    return post;
+    fullFinding = stripForbiddenAutopsyWords(
+      `Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus} (${autopsy.historyDays}d OHLCV, ${autopsy.availablePools.length} pools)`,
+    );
+    compactFinding = stripForbiddenAutopsyWords(
+      `Price: ${autopsy.patternLabel}, Volume: ${autopsy.poolStatus} (${autopsy.historyDays}d)`,
+    );
+    shortFinding = stripForbiddenAutopsyWords(
+      `Price: ${autopsy.patternLabel} (${autopsy.historyDays}d)`,
+    );
+    ultraShortFinding = stripForbiddenAutopsyWords(
+      `${autopsy.patternLabel} (${autopsy.historyDays}d)`,
+    );
   }
 
-  // Final safeguard if pageUrl itself is unusually long
-  const fixedSuffix = `\n${pageUrl} ${tags}`;
-  const availablePrefixLen = Math.max(20, AUTOPSY_SHARE_X_MAX_CHARS - 1 - fixedSuffix.length);
-  const rawPrefix = `${tokenHeader}: ${stripForbiddenAutopsyWords(compactFinding)}`;
+  const candidatePosts: string[] = [
+    `${tokenHeader}: ${fullFinding}\n${pageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${compactFinding}\n${pageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${shortFinding}\n${pageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${ultraShortFinding}\n${pageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${compactFinding}\n${shortPageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${shortFinding}\n${shortPageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${ultraShortFinding}\n${shortPageUrl}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${compactFinding}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${shortFinding}\n${requiredAttributionAndTags}`,
+    `${tokenHeader}: ${ultraShortFinding}\n${requiredAttributionAndTags}`,
+  ];
+
+  for (const candidate of candidatePosts) {
+    if (candidate.length < AUTOPSY_SHARE_X_MAX_CHARS) {
+      return candidate;
+    }
+  }
+
+  // Final safeguard: shorten only the prefix, never the required attribution and tags
+  const fixedSuffix = `\n${requiredAttributionAndTags}`;
+  const maxPrefixLen = Math.max(
+    10,
+    AUTOPSY_SHARE_X_MAX_CHARS - 1 - fixedSuffix.length,
+  );
+  const rawPrefix = `${tokenHeader}: ${ultraShortFinding}`;
   const clippedPrefix =
-    rawPrefix.length > availablePrefixLen
-      ? `${rawPrefix.slice(0, Math.max(1, availablePrefixLen - 1)).trimEnd()}…`
+    rawPrefix.length > maxPrefixLen
+      ? `${rawPrefix.slice(0, Math.max(1, maxPrefixLen - 1)).trimEnd()}…`
       : rawPrefix;
   return `${clippedPrefix}${fixedSuffix}`;
 }

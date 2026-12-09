@@ -338,7 +338,27 @@ export function DiscoverSection({ onSelectToken, selectedAddress }: DiscoverSect
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
-        <span>Data by CoinGecko API</span>
+        <p>
+          <a
+            href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+          >
+            Powered by CoinGecko API
+          </a>
+          <span className="mx-1.5 text-slate-500" aria-hidden="true">
+            ·
+          </span>
+          <a
+            href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 hover:text-emerald-200"
+          >
+            On-chain data provided by GeckoTerminal
+          </a>
+        </p>
         <span className="font-mono text-[11px] text-slate-500">
           Cached for 60s · Up to 10 pools per tab
         </span>

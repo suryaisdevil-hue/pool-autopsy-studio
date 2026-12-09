@@ -341,8 +341,8 @@ test('high-risk token with active mint/freeze, thin liquidity, brand new pool, a
     tokenInfo: {
       data: {
         attributes: {
-          name: 'RugCoin',
-          symbol: 'RUG',
+          name: 'ExitCoin',
+          symbol: 'EXIT',
           mint_authority: 'yes',
           freeze_authority: 'yes',
           gt_score: 21.4,
@@ -364,8 +364,8 @@ test('high-risk token with active mint/freeze, thin liquidity, brand new pool, a
       data: [
         {
           attributes: {
-            address: 'pool_rug',
-            name: 'RUG / SOL',
+            address: 'pool_exit',
+            name: 'EXIT / SOL',
             reserve_in_usd: '4200',
             token_price_usd: '0.0004',
             volume_usd: { h24: '9000' },
@@ -512,7 +512,150 @@ test('formatShareSummary includes token name, verdict, score, disclaimer line, t
   assert.match(summary, /2\. Reason two from data\./);
   assert.match(summary, /3\. Reason three from data\./);
   assert.equal(summary.includes('Reason four ignored.'), false);
-  assert.equal(summary.endsWith('Checked with Rug Radar Agent. Data by CoinGecko API.'), true);
+  assert.equal(summary.endsWith('Checked with Pool Autopsy Studio. Data by CoinGecko API.'), true);
+});
+
+test('verdict floor rule raises Lower risk score to Elevated risk when recent price swing is at max points, top pool liquidity is under $50K, or oldest pool is under 7 days old while keeping numeric score unchanged and using exit risk wording', () => {
+  const baseSafeInputs = {
+    address: 'FloorTest11111111111111111111111111111111111',
+    now: NOW,
+    tokenInfo: {
+      data: {
+        attributes: {
+          name: 'Floor Test Token',
+          symbol: 'FLR',
+          mint_authority: 'no',
+          freeze_authority: 'no',
+          gt_score: 82.0,
+          holders: { count: 25_000, distribution_percentage: { top_10: '15.0' } },
+        },
+      },
+    },
+    topHolders: {
+      data: {
+        attributes: {
+          holders: [
+            { rank: 1, percentage: '8.0', label: 'Wallet 1' },
+            { rank: 2, percentage: '7.0', label: 'Wallet 2' },
+          ],
+        },
+      },
+    },
+    topTraders: null,
+    poolOhlcv: {
+      data: {
+        attributes: {
+          ohlcv_list: [[1700000000, 1.0, 1.02, 0.99, 1.01, 50_000]],
+        },
+      },
+    },
+    news: null,
+  };
+
+  // 1. Trigger 1: Recent price swing at max points (15/15), liquidity $500K, pool age 90 days -> score = 15, verdict = Elevated risk
+  const maxSwingRes = computeRiskAnalysis({
+    ...baseSafeInputs,
+    topPools: {
+      data: [
+        {
+          attributes: {
+            address: 'pool_swing',
+            name: 'FLR / SOL',
+            reserve_in_usd: '500000',
+            base_token_price_usd: '1.65',
+            volume_usd: { h24: '400000' },
+            price_change_percentage: { h24: '65.0' }, // >= 50% -> 15/15 max points
+            pool_created_at: '2026-09-01T00:00:00Z',
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(maxSwingRes.score, 15);
+  assert.equal(maxSwingRes.verdict, 'Elevated risk');
+  assert.equal(
+    maxSwingRes.verdictFloorReason,
+    'Verdict raised to Elevated risk because: Recent price swing (+65.0% max rise within a rolling 24h window (low to high): $1.00 on 1 Dec 12:00 to $1.65 on 2 Dec 12:00 UTC / +1.0% flagged candle change (open to close), 1h candle on 14 Nov 22:13 UTC: $1.00 to $1.01).',
+  );
+  assert.ok(
+    maxSwingRes.verdictFloorReason?.includes(
+      'max rise within a rolling 24h window (low to high)',
+    ),
+  );
+  assert.ok(
+    maxSwingRes.verdictFloorReason?.includes(
+      'flagged candle change (open to close)',
+    ),
+  );
+  assert.match(
+    formatShareSummary(maxSwingRes),
+    /Verdict raised to Elevated risk because: Recent price swing/,
+  );
+
+  // 2. Trigger 2: Top pool liquidity under $50K ($24.5K -> 12 pts), normal swing, pool age 90 days -> score = 12, verdict = Elevated risk
+  const lowLiqRes = computeRiskAnalysis({
+    ...baseSafeInputs,
+    topPools: {
+      data: [
+        {
+          attributes: {
+            address: 'pool_low_liq',
+            name: 'FLR / SOL',
+            reserve_in_usd: '24500',
+            base_token_price_usd: '1.01',
+            volume_usd: { h24: '15000' },
+            price_change_percentage: { h24: '1.5' },
+            pool_created_at: '2026-09-01T00:00:00Z',
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(lowLiqRes.score, 12);
+  assert.equal(lowLiqRes.verdict, 'Elevated risk');
+  assert.equal(
+    lowLiqRes.verdictFloorReason,
+    'Verdict raised to Elevated risk because: Top pool liquidity ($24.5K).',
+  );
+  const liqRule = lowLiqRes.rules.find((r) => r.id === 'pool_liquidity');
+  assert.equal(
+    liqRule?.explanation,
+    'Low liquidity ($10K–$50K) increases slippage and exit risk.',
+  );
+
+  // 3. Trigger 3: Oldest pool under 7 days old (3 days old -> 10 pts), liquidity $500K, normal swing -> score = 10, verdict = Elevated risk
+  const youngPoolRes = computeRiskAnalysis({
+    ...baseSafeInputs,
+    topPools: {
+      data: [
+        {
+          attributes: {
+            address: 'pool_young',
+            name: 'FLR / SOL',
+            reserve_in_usd: '500000',
+            base_token_price_usd: '1.01',
+            volume_usd: { h24: '150000' },
+            price_change_percentage: { h24: '1.5' },
+            pool_created_at: '2026-11-29T12:00:00Z', // exactly 3 days before NOW
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(youngPoolRes.score, 10);
+  assert.equal(youngPoolRes.verdict, 'Elevated risk');
+  assert.equal(
+    youngPoolRes.verdictFloorReason,
+    'Verdict raised to Elevated risk because: Oldest pool age (top 20 by volume) (3 days).',
+  );
+
+  // Verify no rule explanation or share summary uses forbidden words (rug, scam, fraud, insider, collapse)
+  for (const res of [maxSwingRes, lowLiqRes, youngPoolRes]) {
+    for (const rule of res.rules) {
+      assert.doesNotMatch(rule.explanation, /\b(rug|scam|fraud|insider|collapse)\b/i);
+    }
+    assert.doesNotMatch(formatShareSummary(res), /\b(rug|scam|fraud|insider|collapse)\b/i);
+  }
 });
 
 test('computeConcentrationFlag flags when largest non-labeled wallet >= 25% or top 5 >= 60% without changing score', () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp, Database, KeyRound } from 'lucide-react';
 import { type EndpointKind } from '@/lib/formatters';
 import { ResultPanel, type RequestState } from '@/components/ResultPanel';
@@ -26,10 +26,67 @@ const DIAGNOSTIC_ENDPOINTS: Record<
   },
 };
 
-export function DiagnosticsPanel() {
+interface DiagnosticsPanelProps {
+  inspectedAddress?: string | null;
+  holdersPnlDiagnosticText?: string | null;
+  openWalletPnlStatusText?: string | null;
+}
+
+export function DiagnosticsPanel({
+  inspectedAddress,
+  holdersPnlDiagnosticText,
+  openWalletPnlStatusText,
+}: DiagnosticsPanelProps = {}) {
   const [open, setOpen] = useState(false);
   const [requestState, setRequestState] = useState<RequestState>({ status: 'idle' });
+  const [fetchedPnlDiag, setFetchedPnlDiag] = useState<string | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const trimmed = inspectedAddress?.trim() ?? '';
+    if (!trimmed) {
+      return;
+    }
+    if (holdersPnlDiagnosticText) {
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
+
+    void fetch(`/api/token/${encodeURIComponent(trimmed)}/holders`, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const raw = await res.text();
+        if (!raw.trim()) return null;
+        try {
+          return JSON.parse(raw) as Record<string, unknown>;
+        } catch {
+          return null;
+        }
+      })
+      .then((parsed) => {
+        if (!active || !parsed) return;
+        if (typeof parsed.pnlDetailsNote === 'string' && parsed.pnlDetailsNote.trim()) {
+          setFetchedPnlDiag(parsed.pnlDetailsNote.trim());
+        }
+      })
+      .catch(() => {
+        // Ignore background debug diagnostic fetch error
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [inspectedAddress, holdersPnlDiagnosticText]);
+
+  const effectiveHoldersPnlDiagnostic =
+    holdersPnlDiagnosticText ?? (inspectedAddress?.trim() ? fetchedPnlDiag : null);
 
   const runCheck = async (endpoint: EndpointKind) => {
     const config = DIAGNOSTIC_ENDPOINTS[endpoint];
@@ -142,7 +199,11 @@ export function DiagnosticsPanel() {
   const isLoading = requestState.status === 'loading';
 
   return (
-    <section aria-label="API connection diagnostics" className="border-t border-slate-800/80 pt-6">
+    <section
+      aria-label="API connection diagnostics"
+      data-testid="debug-diagnostics-panel"
+      className="border-t border-slate-800/80 pt-6"
+    >
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
@@ -162,6 +223,28 @@ export function DiagnosticsPanel() {
           <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden="true" />
         )}
       </button>
+
+      {(effectiveHoldersPnlDiagnostic || openWalletPnlStatusText) && (
+        <div
+          data-testid="debug-holders-pnl-diagnostics"
+          className="mt-3 rounded-lg border border-slate-800 bg-[#111720] px-4 py-3 font-mono text-xs text-slate-200"
+        >
+          <div className="text-[11px] font-semibold tracking-wide text-emerald-300 uppercase">
+            Holders PnL API Diagnostics (include_pnl_details=true)
+          </div>
+          {effectiveHoldersPnlDiagnostic && (
+            <div className="mt-1" data-testid="debug-pnl-holders-summary">
+              {effectiveHoldersPnlDiagnostic}
+            </div>
+          )}
+          {openWalletPnlStatusText &&
+            openWalletPnlStatusText !== effectiveHoldersPnlDiagnostic && (
+              <div className="mt-1 text-amber-200" data-testid="debug-pnl-open-wallet-status">
+                Selected Wallet Profile: {openWalletPnlStatusText}
+              </div>
+            )}
+        </div>
+      )}
 
       {open && (
         <div className="mt-4 space-y-4">

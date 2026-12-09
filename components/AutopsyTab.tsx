@@ -18,10 +18,15 @@ import {
   TrendingUp,
   VolumeX,
 } from 'lucide-react';
-import type { TokenOverviewPayload } from '@/lib/autopsy';
+import {
+  computeChartPriceY,
+  shouldDefaultLogScale,
+  type TokenOverviewPayload,
+} from '@/lib/autopsy';
 import {
   buildAutopsyShareOnXUrl,
   buildAutopsyTokenStoryReport,
+  formatAutopsyEventPriceMove,
   formatAutopsyPriceUsd,
   formatAutopsyUtcDateTime,
   formatEarliestKnownPoolAge,
@@ -33,8 +38,11 @@ import {
   type TokenAutopsyPayload,
 } from '@/lib/forensicAutopsy';
 
+import type { WalletProfileData } from '@/lib/holders';
+
 interface AutopsyTabProps {
   overview: TokenOverviewPayload;
+  openWalletProfile?: WalletProfileData | null;
 }
 
 type AutopsyLoadResult =
@@ -116,8 +124,10 @@ function getEventTypeMeta(type: AutopsyEventType): {
 
 function getPatternBadgeStyle(pattern: AutopsyPatternLabel): string {
   switch (pattern) {
-    case 'Sharp pump then collapse':
+    case 'Sharp pump, then large pullback':
       return 'border-red-500/50 bg-red-950/60 text-red-200';
+    case 'Sharp pump, pullback (recovered)':
+      return 'border-amber-500/50 bg-amber-950/60 text-amber-200';
     case 'Volume spikes, price range-bound':
       return 'border-sky-500/50 bg-sky-950/60 text-sky-200';
     case 'Gradual decline':
@@ -240,8 +250,32 @@ async function fetchAutopsyClient(
 }
 
 function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
+  const [logScaleOverride, setLogScaleOverride] = useState<{
+    key: string;
+    value: boolean;
+  } | null>(null);
   const candles = event.zoomWindow.candles;
   const typeMeta = getEventTypeMeta(event.type);
+
+  const priceBounds = useMemo(() => {
+    if (!candles || candles.length === 0) {
+      return { minPrice: 0, maxPrice: 1, seriesKey: event.id };
+    }
+    const prices = candles.map((c) => c.close).filter((v) => Number.isFinite(v));
+    const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
+    const maxPrice = prices.length > 0 ? Math.max(...prices) : 1;
+    const seriesKey = `${event.id}_${candles.length}_${minPrice}_${maxPrice}`;
+    return { minPrice, maxPrice, seriesKey };
+  }, [candles, event.id]);
+
+  const defaultLogScale = shouldDefaultLogScale(
+    priceBounds.minPrice,
+    priceBounds.maxPrice,
+  );
+  const isLogScale =
+    logScaleOverride && logScaleOverride.key === priceBounds.seriesKey
+      ? logScaleOverride.value
+      : defaultLogScale;
 
   const chartGeometry = useMemo(() => {
     if (!candles || candles.length === 0) return null;
@@ -266,8 +300,6 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
 
     const minPrice = prices.length > 0 ? Math.min(...prices) : 0;
     const maxPrice = prices.length > 0 ? Math.max(...prices) : 1;
-    const priceRange =
-      maxPrice - minPrice > 0 ? maxPrice - minPrice : Math.max(maxPrice * 0.1, 1e-9);
     const maxVolume = volumes.length > 0 ? Math.max(...volumes, 1) : 1;
 
     const count = candles.length;
@@ -275,7 +307,7 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
       count <= 1 ? padLeft + plotWidth / 2 : padLeft + (idx / (count - 1)) * plotWidth;
 
     const yForPrice = (price: number) =>
-      padTop + priceHeight - ((price - minPrice) / priceRange) * priceHeight;
+      computeChartPriceY(price, minPrice, maxPrice, padTop, priceHeight, isLogScale);
 
     const points = candles.map((candle, idx) => {
       const x = xForIndex(idx);
@@ -330,7 +362,7 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
       areaPoints,
       barWidth,
     };
-  }, [candles, event.timestamp]);
+  }, [candles, event.timestamp, isLogScale]);
 
   if (!chartGeometry) {
     return (
@@ -353,17 +385,49 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
       className="space-y-2 rounded-lg border border-slate-800 bg-[#0B0F14] p-3.5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-slate-200">
             Zoomed Price &amp; Volume (±24 hours around event)
           </span>
           <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-slate-300">
             {event.zoomWindow.timeframe === 'hour' ? 'Hourly candles' : 'Daily fallback window'}
           </span>
+          {isLogScale && (
+            <span
+              data-testid="autopsy-zoom-log-scale-active-label"
+              className="rounded border border-emerald-500/40 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300"
+            >
+              Log scale
+            </span>
+          )}
         </div>
-        <span className="font-mono text-[11px] text-slate-400">
-          {chartGeometry.points.length} candles in window
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="font-mono text-[11px] text-slate-400">
+            {chartGeometry.points.length} candles in window
+          </span>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={isLogScale}
+            data-testid="autopsy-zoom-log-scale-toggle"
+            onClick={() =>
+              setLogScaleOverride({
+                key: priceBounds.seriesKey,
+                value: !isLogScale,
+              })
+            }
+            className={`inline-flex min-h-[26px] items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-xs font-medium transition-colors ${
+              isLogScale
+                ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
+                : 'border-slate-700 bg-[#111720] text-slate-300 hover:border-slate-600 hover:text-slate-100'
+            }`}
+          >
+            <span>Log scale</span>
+            <span className="text-[11px] opacity-80">
+              {isLogScale ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        </div>
       </div>
 
       <svg
@@ -547,7 +611,7 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
   );
 }
 
-export function AutopsyTab({ overview }: AutopsyTabProps) {
+export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
   const defaultPoolAddress = useMemo(() => {
     if (!overview.pools || overview.pools.length === 0) return '';
     const sorted = [...overview.pools].sort(
@@ -717,6 +781,7 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
     holdersCount: overview.tokenInfo.holdersCount,
     top10ConcentrationPct: overview.tokenInfo.top10ConcentrationPct,
     concentrationFlag: overview.quickVerdict.concentrationFlag,
+    walletProfile: openWalletProfile ?? null,
   });
 
   const currentPageUrl =
@@ -1026,25 +1091,14 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                      <span>
-                        Price:{' '}
-                        <strong className="font-mono text-slate-100">
-                          {formatTokenPriceUsd(ev.priceBefore)}
-                        </strong>{' '}
-                        →{' '}
-                        <strong className="font-mono text-slate-100">
-                          {formatTokenPriceUsd(ev.priceAfter)}
-                        </strong>
-                      </span>
-                      <span>
-                        Change:{' '}
+                      <span data-testid={`autopsy-event-price-move-${idx}`}>
+                        Price move:{' '}
                         <strong
                           className={`font-mono ${
                             ev.pctChange < 0 ? 'text-red-300' : 'text-emerald-300'
                           }`}
                         >
-                          {ev.pctChange >= 0 ? '+' : ''}
-                          {ev.pctChange.toFixed(1)}%
+                          {formatAutopsyEventPriceMove(ev)}
                         </strong>
                       </span>
                       <span>
@@ -1159,6 +1213,33 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
         </div>
       )}
 
+      <p
+        data-testid="tab-coingecko-attribution"
+        className="rounded-lg border border-slate-800/90 bg-[#0B0F14] px-4 py-2.5 text-xs text-slate-300"
+      >
+        <a
+          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-coingecko-api-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          Powered by CoinGecko API
+        </a>
+        <span className="mx-1.5 text-slate-500" aria-hidden="true">
+          ·
+        </span>
+        <a
+          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-geckoterminal-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          On-chain data provided by GeckoTerminal
+        </a>
+      </p>
+
       {/* Signal Availability Status Bar */}
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
         <span className="font-medium text-slate-300">Data signals:</span>
@@ -1179,15 +1260,16 @@ export function AutopsyTab({ overview }: AutopsyTabProps) {
         </span>
       </div>
 
-      {/* Mandatory Disclaimer Note + CoinGecko Attribution */}
-      <p
+      {/* Mandatory Disclaimer Note */}
+      <div
         data-testid="autopsy-disclaimer-note"
         className="rounded-lg border border-slate-800/90 bg-[#0B0F14] p-3 text-xs leading-relaxed text-slate-300"
       >
-        <span data-testid="tab-coingecko-attribution">Data by CoinGecko API.</span> This autopsy
-        shows what the data recorded around each event. It cannot prove why it happened. Not
-        financial advice.
-      </p>
+        <p className="text-slate-300">
+          This autopsy shows what the data recorded around each event. It cannot prove why it
+          happened. Not financial advice.
+        </p>
+      </div>
     </section>
   );
 }

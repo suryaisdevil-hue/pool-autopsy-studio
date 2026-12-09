@@ -331,15 +331,37 @@ export async function fetchTokenOverview(
   const now = options.now ?? new Date();
   const infoUrl = buildTokenInfoUrl(address);
   const poolsUrl = buildTokenPoolsWithDexUrl(address, 1);
-  const holdersUrl = buildTopHoldersUrl(address);
-  const tradersUrl = buildTopTradersUrl(address);
+  const holdersUrl = buildTopHoldersUrl(address, 40, { includePnlDetails: true });
+  const tradersUrl = buildTopTradersUrl(address, {
+    traders: 50,
+    includeAddressLabel: true,
+  });
 
-  const [infoRes, poolsRes, holdersRes, tradersRes] = await Promise.all([
+  const [infoRes, poolsRes, initialHoldersRes, tradersRes] = await Promise.all([
     fetchCoinGeckoEndpoint(infoUrl, apiKey, baseFetchOpts),
     fetchCoinGeckoEndpoint(poolsUrl, apiKey, baseFetchOpts),
     fetchCoinGeckoEndpoint(holdersUrl, apiKey, baseFetchOpts),
     fetchCoinGeckoEndpoint(tradersUrl, apiKey, baseFetchOpts),
   ]);
+
+  let holdersRes = initialHoldersRes;
+  if (
+    !initialHoldersRes.ok &&
+    (initialHoldersRes.status === 400 ||
+      initialHoldersRes.status === 401 ||
+      initialHoldersRes.status === 402 ||
+      initialHoldersRes.status === 403 ||
+      initialHoldersRes.status === 422)
+  ) {
+    const fallbackHoldersUrl = buildTopHoldersUrl(address, 40, {
+      includePnlDetails: false,
+    });
+    holdersRes = await fetchCoinGeckoEndpoint(
+      fallbackHoldersUrl,
+      apiKey,
+      baseFetchOpts,
+    );
+  }
 
   if (!infoRes.ok && !poolsRes.ok && !holdersRes.ok) {
     return {
@@ -813,3 +835,51 @@ export async function fetchPoolHistory(
     data: parsed,
   };
 }
+
+/**
+ * Returns true when a price chart should default its "Log scale" toggle to ON:
+ * specifically when maxPrice is strictly more than 20x minPrice (for positive minPrice > 0).
+ */
+export function shouldDefaultLogScale(minPrice: number, maxPrice: number): boolean {
+  if (!Number.isFinite(minPrice) || !Number.isFinite(maxPrice) || minPrice <= 0) {
+    return false;
+  }
+  return maxPrice > 20 * minPrice;
+}
+
+/**
+ * Computes the SVG Y coordinate for a price in either linear or logarithmic scale.
+ */
+export function computeChartPriceY(
+  price: number,
+  minPrice: number,
+  maxPrice: number,
+  padTop: number,
+  priceHeight: number,
+  useLogScale: boolean,
+): number {
+  const safePrice = Number.isFinite(price) ? price : minPrice;
+  const clampedPrice = Math.min(maxPrice, Math.max(minPrice, safePrice));
+
+  if (
+    useLogScale &&
+    Number.isFinite(minPrice) &&
+    Number.isFinite(maxPrice) &&
+    minPrice > 0 &&
+    maxPrice > minPrice &&
+    clampedPrice > 0
+  ) {
+    const logMin = Math.log10(minPrice);
+    const logMax = Math.log10(maxPrice);
+    const logSpan = logMax - logMin;
+    if (logSpan > 0) {
+      const ratio = (Math.log10(clampedPrice) - logMin) / logSpan;
+      return padTop + priceHeight - ratio * priceHeight;
+    }
+  }
+
+  const priceSpan = maxPrice - minPrice > 0 ? maxPrice - minPrice : minPrice * 0.05 || 1;
+  const ratio = (clampedPrice - minPrice) / priceSpan;
+  return padTop + priceHeight - ratio * priceHeight;
+}
+

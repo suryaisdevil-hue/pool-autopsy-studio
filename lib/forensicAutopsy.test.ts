@@ -8,18 +8,28 @@ import {
   buildAutopsyTokenStoryReport,
   buildEventEvidenceChecklist,
   buildRuleBasedAutopsySummary,
+  COINGECKO_API_ATTRIBUTION_TEXT,
+  COINGECKO_API_ATTRIBUTION_URL,
   computeAutopsyHistoryDays,
   computePatternAndStatus,
   containsForbiddenAutopsyWords,
   detectAutopsyEventsFromCandles,
   fetchTokenAutopsy,
+  formatAutopsyEventPriceMove,
   formatAutopsyPriceUsd,
   formatAutopsyUtcDateTime,
   formatEarliestKnownPoolAge,
   formatShortSolanaAddress,
+  GECKOTERMINAL_ATTRIBUTION_TEXT,
+  GECKOTERMINAL_ATTRIBUTION_URL,
   generateGeminiAutopsySummary,
+  INDEPENDENCE_STATEMENT_TEXT,
   MAX_AUTOPSY_EVENTS_PER_TYPE,
+  PAGE_FOOTER_DISCLAIMER_TEXT,
+  PRICE_MOVE_DEF_CANDLE_OC,
+  PRICE_MOVE_DEF_ROLLING_24H,
   sanitizeSummaryDatesAndPrices,
+  TAB_ATTRIBUTION_LINE_TEXT,
   type TokenAutopsyPayload,
 } from './forensicAutopsy';
 import type { OhlcvCandlePoint, PoolOverviewItem } from './autopsy';
@@ -136,6 +146,21 @@ test('detectAutopsyEventsFromCandles detects hourly crash (>=30% drop from 24h p
   assert.equal(types.has('pump'), true, 'Expected pump event to be detected');
   assert.equal(types.has('volume_spike'), true, 'Expected volume_spike event to be detected');
   assert.equal(types.has('volume_dried_up'), true, 'Expected volume_dried_up event to be detected');
+
+  // Verify pump events show BOTH definitions with their respective numbers, UTC timestamps, and start/end prices
+  const hourlyOnlyEvents = detectAutopsyEventsFromCandles([], hourlyCandles);
+  const detectedPump = hourlyOnlyEvents.find(
+    (e) => e.type === 'pump' && e.timeframe === 'hour',
+  );
+  assert.ok(detectedPump, 'Expected hourly pump event');
+  const pumpMoveLabel = formatAutopsyEventPriceMove(detectedPump);
+  assert.ok(pumpMoveLabel.includes(PRICE_MOVE_DEF_ROLLING_24H));
+  assert.ok(pumpMoveLabel.includes(PRICE_MOVE_DEF_CANDLE_OC));
+  assert.equal(
+    pumpMoveLabel,
+    '+68.4% max rise within a rolling 24h window (low to high): $0.9800 on 9 Oct 08:53 to $1.65 on 10 Oct 02:53 UTC; +52.4% flagged candle change (open to close), 1h candle on 10 Oct 02:53 UTC: $1.05 to $1.60',
+  );
+  assert.ok(detectedPump.title.includes(pumpMoveLabel));
 
   // With fewer than 14 daily candles (e.g. 12 daily candles), volume_dried_up must NOT be emitted
   const shortDailyEvents = detectAutopsyEventsFromCandles(dailyCandles.slice(0, 12), []);
@@ -313,7 +338,7 @@ test('buildEventEvidenceChecklist separates base-token new pools ("new pools of 
   );
 });
 
-test('computePatternAndStatus classifies Sharp pump then collapse (within 7d), Volume spikes price range-bound (<=2x), Gradual decline (>=30% fall without sharp spike), Stable, and computes Rising (>=150%), Declining (<=50%), Steady, Dried up (<10% peak), and Too early to tell (<14d) without contradicting statusTriggerText', () => {
+test('computePatternAndStatus classifies Sharp pump, then large pullback (within 7d), Sharp pump, pullback (recovered), Volume spikes price range-bound (<=2x), Gradual decline (>=30% fall without sharp spike), Stable, and computes Rising (>=150%), Declining (<=50%), Steady, Dried up (<10% peak), and Too early to tell (<14d) without contradicting statusTriggerText', () => {
   // 1. Not enough data (< 5 candles) -> status is "Too early to tell"
   const emptyRes = computePatternAndStatus([], [], []);
   assert.equal(emptyRes.patternLabel, 'Not enough data');
@@ -335,8 +360,122 @@ test('computePatternAndStatus classifies Sharp pump then collapse (within 7d), V
   assert.equal(tenDayRes.poolStatus, 'Too early to tell');
   assert.equal(computeAutopsyHistoryDays(tenDayCandles, []), 10);
 
-  // 3. "Sharp pump then collapse": price rises >=50% within 24h AND falls >=40% from that peak within 7 days
-  // With steady volume ($100,000/day => last 7d avg is 100.0% of previous 30d avg), status is "Steady" (never contradicting the 100.0% volume numbers!)
+  // 3. "Sharp pump, then large pullback" vs "Sharp pump, pullback (recovered)":
+  // - Requires: price rose >=50% within 24h AND fell >=40% from that peak within 7 days.
+  // - If latest price is still >=40% below peak -> "Sharp pump, then large pullback".
+  // - If latest price recovered to within 40% of peak -> "Sharp pump, pullback (recovered)".
+  // With steady volume ($100,000/day => last 7d avg is 100.0% of previous 30d avg), status is "Steady"
+  const pulledBackDaily14: OhlcvCandlePoint[] = Array.from({ length: 14 }, (_, idx) => {
+    let close = 0.9; // latest price 0.9 is -50.0% vs 1.8 peak (still >= 40% below peak; 0.9x pre-pump low $1.00)
+    let open = 0.9;
+    let high = 0.95;
+    let low = 0.85;
+    if (idx === 0) {
+      open = 1.0;
+      high = 1.05;
+      low = 0.95;
+      close = 1.0;
+    } else if (idx === 1) {
+      open = 1.0;
+      high = 1.8;
+      low = 1.0;
+      close = 1.8; // +80.0% 24h rise to $1.80 peak
+    } else if (idx === 3) {
+      open = 1.5;
+      high = 1.5;
+      low = 0.9;
+      close = 0.9; // -50.0% drop within 2d
+    }
+    return {
+      timestamp: BASE_TS + idx * DAY,
+      isoDate: new Date((BASE_TS + idx * DAY) * 1000).toISOString(),
+      open,
+      high,
+      low,
+      close,
+      volumeUsd: 100_000,
+    };
+  });
+
+  const pumpAndCrashWithin7d = computePatternAndStatus(pulledBackDaily14, [], []);
+  assert.equal(pumpAndCrashWithin7d.patternLabel, 'Sharp pump, then large pullback');
+  assert.equal(pumpAndCrashWithin7d.poolStatus, 'Steady');
+  assert.match(pumpAndCrashWithin7d.patternTriggerText, /\+80\.0%.*-50\.0%/);
+  assert.ok(
+    pumpAndCrashWithin7d.patternTriggerText.includes(PRICE_MOVE_DEF_ROLLING_24H),
+  );
+  assert.ok(
+    pumpAndCrashWithin7d.patternTriggerText.includes(PRICE_MOVE_DEF_CANDLE_OC),
+  );
+  assert.match(
+    pumpAndCrashWithin7d.patternTriggerText,
+    /peak price \$1\.80, post-peak low \$0\.9000 \(-50\.0% within 1d\), latest price \$0\.9000 \(-50\.0% vs peak; latest price is 0\.9x the pre-pump low\)/,
+  );
+  assert.match(pumpAndCrashWithin7d.statusTriggerText, /100\.0% of the previous 30-day average/);
+
+  // 3b. "Sharp pump, pullback (recovered)": 50%+ 24h pump to $1.80, 50% drop to $0.9000 within 1d,
+  // followed by recovery to latest price $1.44 (-20.0% vs peak, within 40% of peak; 1.4x pre-pump low $1.00)
+  const recoveredDaily14: OhlcvCandlePoint[] = pulledBackDaily14.map((c, idx) =>
+    idx === pulledBackDaily14.length - 1
+      ? { ...c, open: 1.35, high: 1.46, low: 1.32, close: 1.44 }
+      : c,
+  );
+  const pumpAndRecovered = computePatternAndStatus(recoveredDaily14, [], []);
+  assert.equal(pumpAndRecovered.patternLabel, 'Sharp pump, pullback (recovered)');
+  assert.match(
+    pumpAndRecovered.patternTriggerText,
+    /peak price \$1\.80, post-peak low \$0\.9000 \(-50\.0% within 1d\), latest price \$1\.44 \(-20\.0% vs peak; latest price is 1\.4x the pre-pump low\)/,
+  );
+
+  // Verify 3-sentence summary and report text both use "Sharp pump, pullback (recovered)"
+  const recoveredSummary = buildRuleBasedAutopsySummary({
+    poolName: 'TOKEN / SOL',
+    dexName: 'Raydium',
+    patternLabel: pumpAndRecovered.patternLabel,
+    poolStatus: pumpAndRecovered.poolStatus,
+    events: [],
+  });
+  assert.ok(recoveredSummary.includes('Price: Sharp pump, pullback (recovered)'));
+
+  const recoveredReport = buildAutopsyTokenStoryReport({
+    address: 'TokenMint1111111111111111111111111111111111',
+    tokenName: 'Test Token',
+    tokenSymbol: 'TEST',
+    coingeckoCoinId: null,
+    poolAddress: '58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2',
+    poolName: 'TEST / SOL',
+    dexName: 'Raydium',
+    isQuoteToken: false,
+    availablePools: [],
+    historyDays: 14,
+    earliestPoolAgeDays: 30,
+    patternLabel: pumpAndRecovered.patternLabel,
+    patternTriggerText: pumpAndRecovered.patternTriggerText,
+    poolStatus: pumpAndRecovered.poolStatus,
+    statusTriggerText: pumpAndRecovered.statusTriggerText,
+    events: [],
+    summary: {
+      text: recoveredSummary,
+      source: 'rule_based',
+      ruleBasedText: recoveredSummary,
+    },
+    signals: {
+      pools: 'ok',
+      dailyOhlcv: 'ok',
+      hourlyOhlcv: 'ok',
+      migration: 'ok',
+      news: 'unavailable',
+    },
+    fetchedAt: '2026-12-05T00:00:00Z',
+  });
+  assert.ok(recoveredReport.includes('Price: Sharp pump, pullback (recovered)'));
+  assert.ok(
+    recoveredReport.includes(
+      'peak price $1.80, post-peak low $0.9000 (-50.0% within 1d), latest price $1.44 (-20.0% vs peak; latest price is 1.4x the pre-pump low)',
+    ),
+  );
+
+  // If the crash happens 10 days after the pump (> 7 days), it must NOT be "Sharp pump, then large pullback"
   const sampleDaily14: OhlcvCandlePoint[] = Array.from({ length: 14 }, (_, idx) => ({
     timestamp: BASE_TS + idx * DAY,
     isoDate: new Date((BASE_TS + idx * DAY) * 1000).toISOString(),
@@ -346,39 +485,6 @@ test('computePatternAndStatus classifies Sharp pump then collapse (within 7d), V
     close: 1.0,
     volumeUsd: 100_000,
   }));
-
-  const pumpAndCrashWithin7d = computePatternAndStatus(sampleDaily14, [], [
-    {
-      type: 'pump',
-      timeframe: 'hour',
-      timestamp: BASE_TS + DAY,
-      isoDate: '2026-10-02',
-      priceBefore: 1.0,
-      priceAfter: 1.8,
-      pctChange: 80,
-      volumeMultiple: 4,
-      severityScore: 75,
-      title: 'Pump (+80.0%)',
-    },
-    {
-      type: 'crash',
-      timeframe: 'hour',
-      timestamp: BASE_TS + 3 * DAY, // 2 days after pump (<= 7 days)
-      isoDate: '2026-10-04',
-      priceBefore: 1.8,
-      priceAfter: 0.9,
-      pctChange: -50,
-      volumeMultiple: 3,
-      severityScore: 85,
-      title: 'Crash (-50.0%)',
-    },
-  ]);
-  assert.equal(pumpAndCrashWithin7d.patternLabel, 'Sharp pump then collapse');
-  assert.equal(pumpAndCrashWithin7d.poolStatus, 'Steady');
-  assert.match(pumpAndCrashWithin7d.patternTriggerText, /\+80\.0%.*-50\.0%/);
-  assert.match(pumpAndCrashWithin7d.statusTriggerText, /100\.0% of the previous 30-day average/);
-
-  // If the crash happens 10 days after the pump (> 7 days), it must NOT be "Sharp pump then collapse"
   const pumpAndLateCrash = computePatternAndStatus(sampleDaily14, [], [
     {
       type: 'pump',
@@ -405,7 +511,7 @@ test('computePatternAndStatus classifies Sharp pump then collapse (within 7d), V
       title: 'Crash (-50.0%)',
     },
   ]);
-  assert.notEqual(pumpAndLateCrash.patternLabel, 'Sharp pump then collapse');
+  assert.notEqual(pumpAndLateCrash.patternLabel, 'Sharp pump, then large pullback');
 
   // 4. "Volume spikes, price range-bound": volume spikes exist and price stays within a 2x range over the window
   const rangeBoundSpikeCandles: OhlcvCandlePoint[] = Array.from({ length: 16 }, (_, idx) => ({
@@ -474,12 +580,13 @@ test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAu
   assert.equal(containsForbiddenAutopsyWords('This looks like a rug pull.'), true);
   assert.equal(containsForbiddenAutopsyWords('Possible scam or fraud detected.'), true);
   assert.equal(containsForbiddenAutopsyWords('An insider wallet sold tokens.'), true);
+  assert.equal(containsForbiddenAutopsyWords('The token price collapsed rapidly.'), true);
 
   const eventTs = Math.floor(Date.parse('2026-12-03T18:00:00Z') / 1000);
   const ruleText = buildRuleBasedAutopsySummary({
     poolName: 'BONK / SOL',
     dexName: 'Raydium',
-    patternLabel: 'Sharp pump then collapse',
+    patternLabel: 'Sharp pump, then large pullback',
     poolStatus: 'Declining',
     events: [
       {
@@ -520,7 +627,7 @@ test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAu
 
   assert.equal(containsForbiddenAutopsyWords(ruleText), false);
   assert.ok(
-    ruleText.includes('Price: Sharp pump then collapse'),
+    ruleText.includes('Price: Sharp pump, then large pullback'),
     'Expected summary to include "Price: <pattern>"',
   );
   assert.ok(
@@ -532,9 +639,60 @@ test('containsForbiddenAutopsyWords blocks prohibited words and buildRuleBasedAu
   assert.ok(!ruleText.includes('e-6'), 'Expected summary not to contain scientific notation');
   assert.ok(
     ruleText.includes(
+      '+7.5% flagged candle change (open to close), 1h candle on 3 Dec 18:00 UTC: $0.00000214 to $0.0000023',
+    ),
+    'Expected 3-sentence summary to label the event price move with its definition, UTC timestamp, and start/end prices',
+  );
+  assert.ok(
+    ruleText.includes(
       '3 new pools of other tokens were paired with this token (for example launchpad listings); this app cannot tell if they relate to the event, marked Not informative',
     ),
     'Expected sentence 3 to explain quote-paired pools as Not informative rather than Found',
+  );
+
+  // Verify 3-sentence summary shows BOTH numbers with their labels and UTC timestamps when a pump has different rolling 24h and flagged candle numbers
+  const pumpSummary = buildRuleBasedAutopsySummary({
+    poolName: 'BONK / SOL',
+    dexName: 'Raydium',
+    patternLabel: 'Sharp pump, pullback (recovered)',
+    poolStatus: 'Rising',
+    events: [
+      {
+        id: 'ev_pump',
+        type: 'pump',
+        timeframe: 'hour',
+        timestamp: eventTs,
+        isoDate: '2026-12-03T18:00:00.000Z',
+        priceBefore: 0.98,
+        priceAfter: 1.6,
+        pctChange: 63.3,
+        rolling24hLow: 0.98,
+        rolling24hHigh: 1.65,
+        rolling24hPctChange: 68.4,
+        rolling24hLowTimestamp: eventTs - 24 * HOUR,
+        rolling24hHighTimestamp: eventTs,
+        candleOpen: 1.05,
+        candleClose: 1.6,
+        candlePctChange: 52.4,
+        candleWindowLabel: '1h candle',
+        volumeMultiple: 9.5,
+        severityScore: 74,
+        title: 'Hourly pump',
+        evidenceChecklist: [],
+        zoomWindow: {
+          timeframe: 'hour',
+          eventTimestamp: eventTs,
+          windowStartTimestamp: eventTs - 3600,
+          windowEndTimestamp: eventTs + 3600,
+          candles: [],
+        },
+      },
+    ],
+  });
+  assert.ok(
+    pumpSummary.includes(
+      '+68.4% max rise within a rolling 24h window (low to high): $0.9800 on 2 Dec 18:00 to $1.65 on 3 Dec 18:00 UTC; +52.4% flagged candle change (open to close), 1h candle on 3 Dec 18:00 UTC: $1.05 to $1.60',
+    ),
   );
 
   const fallbackSummary = await generateGeminiAutopsySummary(
@@ -977,17 +1135,18 @@ test('buildAutopsyTokenStoryReport formats plain-text Token Story with only comp
     ),
   );
 
-  // 5. Top 2 detected events included with "(app-computed score)" after "severity N/100", 3rd event excluded
+  // 5. Top 2 detected events included with UTC-timestamped price-move definition and "(app-computed score)" after "severity N/100" without unlabeled "$A -> $B", 3rd event excluded
   assert.ok(
     reportWithConcentration.includes(
-      '1. Volume spike on 3 Dec 18:00 UTC: $0.00002 -> $0.000024 (+20.0%, 6.40x volume multiple, severity 78/100 (app-computed score))',
+      '1. Volume spike on 3 Dec 18:00 UTC: +20.0% flagged candle change (open to close), 1d candle on 3 Dec 18:00 UTC: $0.00002 to $0.000024 (6.40x volume multiple, severity 78/100 (app-computed score))',
     ),
   );
   assert.ok(
     reportWithConcentration.includes(
-      '2. Crash on 20 Nov 12:00 UTC: $0.00003 -> $0.000019 (-36.7%, 4.10x volume multiple, severity 68/100 (app-computed score))',
+      '2. Crash on 20 Nov 12:00 UTC: -36.7% flagged candle change (open to close), 1h candle on 20 Nov 12:00 UTC: $0.00003 to $0.000019 (4.10x volume multiple, severity 68/100 (app-computed score))',
     ),
   );
+  assert.ok(!reportWithConcentration.includes('$0.00002 -> $0.000024'));
   assert.ok(!reportWithConcentration.includes('10 Oct 09:00 UTC'));
 
   // Found evidence item is included with (…XXXX) pool tails, while Not found, Unavailable, and Not informative items are excluded
@@ -1002,7 +1161,10 @@ test('buildAutopsyTokenStoryReport formats plain-text Token Story with only comp
   assert.ok(!reportWithConcentration.includes('2 new pools of other tokens were paired'));
 
   // Ends with exact required footer line and contains no forbidden words
-  assert.ok(reportWithConcentration.endsWith(AUTOPSY_REPORT_FOOTER_LINE));
+  const expectedFooter =
+    'Powered by CoinGecko API (https://www.coingecko.com/en/api/). On-chain data provided by GeckoTerminal. Analysis by Pool Autopsy Studio. Not financial advice.';
+  assert.equal(AUTOPSY_REPORT_FOOTER_LINE, expectedFooter);
+  assert.ok(reportWithConcentration.endsWith(expectedFooter));
   assert.equal(containsForbiddenAutopsyWords(reportWithConcentration), false);
 
   // When keyMoments is empty and concentrationFlag.flagged is false, omit both sections
@@ -1021,10 +1183,40 @@ test('buildAutopsyTokenStoryReport formats plain-text Token Story with only comp
   );
   assert.ok(!reportWithoutKeyMomentsOrConcentration.includes('Key migration moments:'));
   assert.ok(!reportWithoutKeyMomentsOrConcentration.includes('Concentrated holdings:'));
-  assert.ok(reportWithoutKeyMomentsOrConcentration.endsWith(AUTOPSY_REPORT_FOOTER_LINE));
+  assert.ok(reportWithoutKeyMomentsOrConcentration.endsWith(expectedFooter));
 });
 
-test('buildAutopsyShareOnXText and buildAutopsyShareOnXUrl stay strictly under 270 characters and include token name, one key finding with computed numbers, current page URL, and @coingecko_api @superteam', () => {
+test('buildAutopsyShareOnXText and buildAutopsyShareOnXUrl stay strictly under 270 characters, include token name, one key finding with computed numbers, "Powered by CoinGecko API", and tags @coingecko_api @superteam, and verify CoinGecko Attribution Guide constants', () => {
+  assert.equal(COINGECKO_API_ATTRIBUTION_TEXT, 'Powered by CoinGecko API');
+  assert.equal(
+    COINGECKO_API_ATTRIBUTION_URL,
+    'https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral',
+  );
+  assert.equal(
+    GECKOTERMINAL_ATTRIBUTION_TEXT,
+    'On-chain data provided by GeckoTerminal',
+  );
+  assert.equal(
+    GECKOTERMINAL_ATTRIBUTION_URL,
+    'https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral',
+  );
+  assert.equal(
+    TAB_ATTRIBUTION_LINE_TEXT,
+    'Powered by CoinGecko API · On-chain data provided by GeckoTerminal',
+  );
+  assert.equal(
+    INDEPENDENCE_STATEMENT_TEXT,
+    'Pool Autopsy Studio is an independent project, not affiliated with or endorsed by CoinGecko or GeckoTerminal.',
+  );
+  assert.equal(
+    PAGE_FOOTER_DISCLAIMER_TEXT,
+    'Scores, labels and events are computed by this app, not CoinGecko fields. Not financial advice.',
+  );
+  assert.equal(
+    AUTOPSY_REPORT_FOOTER_LINE,
+    'Powered by CoinGecko API (https://www.coingecko.com/en/api/). On-chain data provided by GeckoTerminal. Analysis by Pool Autopsy Studio. Not financial advice.',
+  );
+
   const sampleAutopsy: TokenAutopsyPayload = {
     address: 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263',
     tokenName: 'Bonk',
@@ -1088,14 +1280,213 @@ test('buildAutopsyShareOnXText and buildAutopsyShareOnXUrl stay strictly under 2
     `Expected X post length (${shareText.length}) to be strictly under ${AUTOPSY_SHARE_X_MAX_CHARS}`,
   );
   assert.ok(shareText.includes('Bonk (BONK)'));
-  assert.ok(shareText.includes('+20.0%'));
-  assert.ok(shareText.includes('6.4x vol'));
-  assert.ok(shareText.includes(pageUrl));
-  assert.ok(shareText.includes('@coingecko_api @superteam'));
+  assert.ok(
+    shareText.includes(
+      '+20.0% flagged candle change (open to close), 1d candle on 3 Dec 18:00 UTC: $0.00002 to $0.000024',
+    ),
+    `Expected X post to include full UTC-timestamped labeled price-move wording, got: ${shareText}`,
+  );
+  assert.ok(
+    shareText.includes('Powered by CoinGecko API'),
+    `Expected X post to include "Powered by CoinGecko API", got: ${shareText}`,
+  );
+  assert.ok(
+    shareText.includes('@coingecko_api @superteam'),
+    `Expected X post to include "@coingecko_api @superteam", got: ${shareText}`,
+  );
   assert.equal(containsForbiddenAutopsyWords(shareText), false);
 
-  const shareUrl = buildAutopsyShareOnXUrl(sampleAutopsy, { pageUrl });
-  assert.ok(shareUrl.startsWith('https://x.com/intent/tweet?text='));
-  assert.ok(decodeURIComponent(shareUrl).includes('@coingecko_api @superteam'));
-});
+  // Even with a very long token name and no events, the post stays under 270 characters and keeps "Powered by CoinGecko API" and "@coingecko_api @superteam"
+  const longNameShareText = buildAutopsyShareOnXText(
+    {
+      ...sampleAutopsy,
+      tokenName: 'Extremely Long Solana Experimental Governance And Liquidity Pool Token Name',
+      tokenSymbol: 'EXLONGSOLTOKEN',
+      events: [],
+    },
+    { pageUrl: 'https://very-long-domain-name-for-pool-autopsy-studio.example.com/inspect/token/DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263' },
+  );
+  assert.ok(
+    longNameShareText.length < AUTOPSY_SHARE_X_MAX_CHARS,
+    `Expected long-name X post length (${longNameShareText.length}) to be strictly under ${AUTOPSY_SHARE_X_MAX_CHARS}`,
+  );
+  assert.ok(longNameShareText.includes('Powered by CoinGecko API'));
+  assert.ok(longNameShareText.includes('@coingecko_api @superteam'));
+
+    const shareUrl = buildAutopsyShareOnXUrl(sampleAutopsy, { pageUrl });
+    assert.ok(shareUrl.startsWith('https://x.com/intent/tweet?text='));
+    assert.ok(decodeURIComponent(shareUrl).includes('Powered by CoinGecko API'));
+    assert.ok(decodeURIComponent(shareUrl).includes('@coingecko_api @superteam'));
+
+    // Verify "dump" is blocked by containsForbiddenAutopsyWords
+    assert.equal(containsForbiddenAutopsyWords('Large holder dumped tokens.'), true);
+
+    // Verify buildAutopsyTokenStoryReport includes Wallet Profile lines ONLY when walletProfile is open
+    const reportWithoutProfile = buildAutopsyTokenStoryReport(sampleAutopsy, {
+      walletProfile: null,
+    });
+    assert.ok(!reportWithoutProfile.includes('Wallet Profile (Rank #'));
+
+    const baseOpenProfile = {
+      rank: 3,
+      address: 'u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w',
+      shortAddress: 'u6PJ8D…Xq2w',
+      label: null,
+      labelSource: null,
+      isPoolOrExchangeLabeled: false,
+      explorerUrl: 'https://solscan.io/account/u6PJ8DtQuPFnfmwHbGFULQ4u4EgjDiyYKjVEsynXq2w',
+      holding: {
+        tokenAmount: 12_500_000,
+        tokenAmountRaw: '12500000',
+        valueUsd: 250_000,
+        supplyPct: 4.25,
+        source: 'CoinGecko top_holders',
+      },
+      pnl: {
+        pnlDetailsAvailable: true,
+        statusText: 'CoinGecko returned PnL fields for 18 of 40 holders',
+        holdersCountSummaryText: 'CoinGecko returned PnL fields for 18 of 40 holders',
+        pnlRequestHttpStatus: 200,
+        holdersWithPnlCount: 18,
+        averageBuyPriceUsd: 0.00001,
+        averageBuyPriceSource: 'CoinGecko top_holders (include_pnl_details=true)',
+        currentPriceUsd: 0.00002,
+        currentPriceSource: 'CoinGecko pools (top pool by 24h volume)',
+        buyVsCurrentPricePctDiff: 100.0,
+        buyVsCurrentPriceSource: 'Server-computed from CoinGecko top_holders & pools',
+        totalBuyCount: 8,
+        totalSellCount: 2,
+        realizedPnlUsd: 18_500,
+        realizedPnlPct: 74.0,
+        unrealizedPnlUsd: 125_000,
+        unrealizedPnlPct: 100.0,
+        source: 'CoinGecko top_holders (include_pnl_details=true)',
+      },
+      topTrader: {
+        matched: false,
+        endpointStatus: 'ok' as const,
+        statusNote: null,
+        averageSellPriceUsd: null,
+        totalBuyUsd: null,
+        totalSellUsd: null,
+        traderLabel: null,
+        source: 'CoinGecko top_traders',
+      },
+      sellImpact: {
+        status: 'ok' as const,
+        statusLabel: null,
+        poolsCount: 4,
+        combinedLiquidityUsd: 500_000,
+        combinedVolume24hUsd: 1_000_000,
+        topPoolAddress: '58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2',
+        topPoolName: 'BONK / SOL',
+        topPoolDexName: 'Raydium',
+        topPoolLiquidityUsd: 300_000,
+        topPoolVolume24hUsd: 600_000,
+        tokenReserveUsd: 250_000,
+        holdingValueUsd: 250_000,
+        holdingToLiquidityMultiple: 0.5,
+        holdingToLiquidityText:
+          "This wallet's holding equals 0.5 times the combined liquidity of 4 pools",
+        holdingToVolume24hPct: 25,
+        holdingToVolume24hText: 'equals 25% of combined 24h pool volume',
+        exceedsModelRange: false,
+        exceedsModelRangeSentence: null,
+        rows: [
+          {
+            percentageSold: 100 as const,
+            valueSoldUsd: 250_000,
+            exceedsModelRange: false,
+            notMeaningfulText: null,
+            estimatedPriceChangePct: -75.0,
+            estimatedPriceChangeDisplay: '-75.00%',
+            estimatedProceedsUsd: 125_000,
+          },
+        ],
+        note:
+          'Estimate only. Assumes a sale is spread across returned pools in proportion to liquidity (equivalent to one pool of combined liquidity L). Ignores fees, concentrated liquidity, unreturned pools and other sellers. Not a prediction.',
+        source:
+          'Server-computed constant-product model using CoinGecko pools & top_holders',
+      },
+      intentLine:
+        'Intent to sell: cannot be determined from public onchain data.',
+      observedSignals: {
+        sellsVsBuysText:
+          'Sells versus buys: 2 sell count vs 8 buy count (source: CoinGecko top_holders (include_pnl_details=true)).',
+        realizedPnlDirection: 'positive' as const,
+        realizedPnlText:
+          'Realized PnL is positive (source: CoinGecko top_holders (include_pnl_details=true)).',
+        unrealizedPnlDirection: 'positive' as const,
+        unrealizedPnlText:
+          'Unrealized PnL is positive (source: CoinGecko top_holders (include_pnl_details=true)).',
+      },
+    };
+
+    const reportWithOpenProfile = buildAutopsyTokenStoryReport(sampleAutopsy, {
+      walletProfile: baseOpenProfile,
+    });
+    assert.ok(
+      reportWithOpenProfile.includes(
+        'Wallet Profile (Rank #3 · u6PJ8D…Xq2w · Unlabeled wallet):',
+      ),
+    );
+    assert.ok(
+      reportWithOpenProfile.includes(
+        '- Current holding: 12.50M tokens ($250.0K, 4.25% of supply; source: CoinGecko top_holders)',
+      ),
+    );
+    assert.ok(
+      reportWithOpenProfile.includes(
+        '- PnL: Realized +$18.5K (+74.00%), Unrealized +$125.0K (+100.00%) (CoinGecko returned PnL fields for 18 of 40 holders; source: CoinGecko top_holders (include_pnl_details=true))',
+      ),
+    );
+    assert.ok(
+      reportWithOpenProfile.includes(
+        "- Liquidity depth test (hypothetical, not a prediction): Shows how deep the token's pools are relative to this holding. It does not mean this wallet plans to sell. An unlabeled large account may be a program, pool vault or custody account. Combined liquidity L = $500.0K across 4 pools (This wallet's holding equals 0.5 times the combined liquidity of 4 pools; equals 25% of combined 24h pool volume). 100% of holding ($250.0K): estimated price change -75.00%, estimated proceeds $125.0K.",
+      ),
+    );
+    assert.equal(containsForbiddenAutopsyWords(reportWithOpenProfile), false);
+
+    // Also verify the exceeds model range (V > 2L) case in Copy report
+    const reportWithExceedsRangeProfile = buildAutopsyTokenStoryReport(sampleAutopsy, {
+      walletProfile: {
+        ...baseOpenProfile,
+        holding: {
+          ...baseOpenProfile.holding,
+          valueUsd: 2_500_000,
+        },
+        sellImpact: {
+          ...baseOpenProfile.sellImpact,
+          holdingValueUsd: 2_500_000,
+          holdingToLiquidityMultiple: 5.0,
+          holdingToLiquidityText:
+            "This wallet's holding equals 5.0 times the combined liquidity of 4 pools",
+          exceedsModelRange: true,
+          exceedsModelRangeSentence:
+            "This holding is 5.0 times the combined liquidity of the token's top pools; a pool-based estimate cannot describe a real sale of this size.",
+          rows: [
+            {
+              percentageSold: 100 as const,
+              valueSoldUsd: 2_500_000,
+              exceedsModelRange: true,
+              notMeaningfulText: 'Not meaningful: exceeds model range',
+              estimatedPriceChangePct: null,
+              estimatedPriceChangeDisplay: 'Not meaningful: exceeds model range',
+              estimatedProceedsUsd: null,
+            },
+          ],
+        },
+      },
+    });
+    assert.ok(
+      reportWithExceedsRangeProfile.includes('Not meaningful: exceeds model range'),
+    );
+    assert.ok(
+      reportWithExceedsRangeProfile.includes(
+        "This holding is 5.0 times the combined liquidity of the token's top pools; a pool-based estimate cannot describe a real sale of this size.",
+      ),
+    );
+    assert.equal(containsForbiddenAutopsyWords(reportWithExceedsRangeProfile), false);
+  });
+
 

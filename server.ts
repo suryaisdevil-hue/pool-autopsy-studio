@@ -195,13 +195,32 @@ async function startServer() {
 
   app.all(/.*/, (req, res) => {
     const parsedUrl = parse(req.url ?? '/', true);
-    void handle(req, res, parsedUrl);
+    handle(req, res, parsedUrl).catch((err: unknown) => {
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(500).end('Internal Server Error');
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      if (
+        !msg.includes('aborted') &&
+        !msg.includes('ECONNRESET') &&
+        !msg.includes('EPIPE') &&
+        !msg.includes('PREMATURE_CLOSE')
+      ) {
+        console.error('Next.js request handler error:', msg);
+      }
+    });
   });
 
   const httpServer = app.listen(port, hostname, () => {
     console.log(
       `Pool Autopsy Studio server (${dev ? 'development' : 'production'}) listening on http://${hostname}:${port}`,
     );
+  });
+
+  httpServer.on('clientError', (_err, socket) => {
+    if (socket.writable && !socket.destroyed) {
+      socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    }
   });
 
   let isShuttingDown = false;
@@ -221,6 +240,29 @@ async function startServer() {
 
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('unhandledRejection', (reason: unknown) => {
+    const msg = reason instanceof Error ? reason.message : String(reason);
+    if (
+      !msg.includes('aborted') &&
+      !msg.includes('ECONNRESET') &&
+      !msg.includes('EPIPE') &&
+      !msg.includes('PREMATURE_CLOSE')
+    ) {
+      console.error('Unhandled promise rejection:', msg);
+    }
+  });
+  process.on('uncaughtException', (err: Error) => {
+    const msg = err?.message ?? String(err);
+    if (
+      msg.includes('aborted') ||
+      msg.includes('ECONNRESET') ||
+      msg.includes('EPIPE') ||
+      msg.includes('PREMATURE_CLOSE')
+    ) {
+      return;
+    }
+    console.error('Uncaught exception:', msg);
+  });
 }
 
 const isBuildPhase = process.env.NEXT_PHASE === 'phase-production-build';

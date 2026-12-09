@@ -66,6 +66,7 @@ export interface ConcentrationFlag {
 export interface RiskAnalysisPayload {
   token: TokenSummary;
   verdict: RiskVerdict;
+  verdictFloorReason?: string | null;
   score: number;
   confidence: ConfidenceLevel;
   availableCoreSignals: number;
@@ -110,6 +111,43 @@ export const LARGEST_WALLET_NOTE =
 
 export const VERDICT_DISCLAIMER_LINE =
   'A risk indicator based on public data, not a safety guarantee.';
+
+export const PRICE_MOVE_DEF_ROLLING_24H =
+  'max rise within a rolling 24h window (low to high)' as const;
+
+export const PRICE_MOVE_DEF_CANDLE_OC =
+  'flagged candle change (open to close)' as const;
+
+export function formatRulePriceUsd(price: number | null | undefined): string {
+  if (price === null || price === undefined || !Number.isFinite(price)) {
+    return 'n/a';
+  }
+  if (price === 0) return '$0.00';
+  const abs = Math.abs(price);
+  const sign = price < 0 ? '-' : '';
+  if (abs >= 1000) {
+    return `${sign}$${abs.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+  if (abs >= 1) {
+    return `${sign}$${abs.toLocaleString('en-US', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 4,
+    })}`;
+  }
+  if (abs >= 0.01) {
+    return `${sign}$${abs.toFixed(4)}`;
+  }
+  if (abs >= 0.0001) {
+    return `${sign}$${abs.toFixed(6).replace(/0+$/, '').replace(/\.$/, '.00')}`;
+  }
+  const leadingZeros = Math.max(0, -Math.floor(Math.log10(abs)) - 1);
+  const decimals = Math.min(10, leadingZeros + 3);
+  const fixed = abs.toFixed(decimals).replace(/0+$/, '');
+  return `${sign}$${fixed.endsWith('.') ? `${fixed}0` : fixed}`;
+}
 
 const NON_EOA_LABEL_REGEX =
   /\b(pool|vault|exchange|program|dex|amm|lp|liquidity|treasury|custody|bridge|staking|reserve|lock|router|authority|raydium|orca|meteora|jupiter|kamino|marginfi|solend|drift|phoenix|pump\.?fun|binance|coinbase|kraken|okx|bybit|kucoin|gate\.?io|bitget|htx|huobi|mexc|crypto\.com|upbit|bitfinex|gemini|wintermute)\b/i;
@@ -375,11 +413,16 @@ export function formatShareSummary(
     : analysis.token.symbol ?? analysis.token.address;
 
   const lines: string[] = [
-    `Rug Radar Agent — ${tokenTitle}`,
+    `Pool Autopsy Studio — ${tokenTitle}`,
     `Address: ${analysis.token.address}`,
     `Verdict: ${analysis.verdict} (Risk Score: ${analysis.score}/100 · Confidence: ${analysis.confidence})`,
-    VERDICT_DISCLAIMER_LINE,
   ];
+
+  if (analysis.verdictFloorReason) {
+    lines.push(analysis.verdictFloorReason);
+  }
+
+  lines.push(VERDICT_DISCLAIMER_LINE);
 
   const candidateReasons: string[] = [];
   if (Array.isArray(aiReasons) && aiReasons.length > 0) {
@@ -408,7 +451,7 @@ export function formatShareSummary(
     });
   }
 
-  lines.push('Checked with Rug Radar Agent. Data by CoinGecko API.');
+  lines.push('Checked with Pool Autopsy Studio. Data by CoinGecko API.');
   return lines.join('\n');
 }
 
@@ -636,7 +679,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
       points: 0,
       maxPoints: 0,
       sourceEndpoint: ENDPOINT_LABELS.tokenInfo,
-      explanation: `Holders (${holdersCount?.toLocaleString('en-US')}) > 100,000, GeckoTerminal score (${gtScore?.toFixed(1)}) > 80, and pool age (${Math.round(effectivePoolAgeDaysForEstablished ?? 0)} days) > 1 year indicate an established issuer-controlled asset rather than rug-pull risk.`,
+      explanation: `Holders (${holdersCount?.toLocaleString('en-US')}) > 100,000, GeckoTerminal score (${gtScore?.toFixed(1)}) > 80, and pool age (${Math.round(effectivePoolAgeDaysForEstablished ?? 0)} days) > 1 year indicate an established issuer-controlled asset rather than exit risk.`,
     });
   }
 
@@ -826,7 +869,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
     } else if (liquidityUsd < 50_000) {
       pts = 12;
       status = 'warning';
-      explanation = 'Low liquidity ($10K–$50K) increases slippage and rug risk.';
+      explanation = 'Low liquidity ($10K–$50K) increases slippage and exit risk.';
     } else if (liquidityUsd < 250_000) {
       pts = 5;
       status = 'ok';
@@ -865,7 +908,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
     if (scoringAgeHours < 24) {
       pts = 15;
       status = 'danger';
-      explanation = 'Brand-new pool (< 24 hours old) — highest rug-pull window.';
+      explanation = 'Brand-new pool (< 24 hours old) — highest exit risk window.';
     } else if (scoringAgeHours < 24 * 7) {
       pts = 10;
       status = 'warning';
@@ -900,6 +943,39 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
   }
 
   // 4. Parse Pool OHLCV & Price Swing
+  const SHORT_MONTHS_UTC = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ] as const;
+
+  const formatScoringUtcDateTime = (
+    tsSec: number,
+    includeUtcSuffix: boolean = true,
+  ): string => {
+    const ms = tsSec < 1e12 ? tsSec * 1000 : tsSec;
+    const d = new Date(ms);
+    const day = d.getUTCDate();
+    const month = SHORT_MONTHS_UTC[d.getUTCMonth()] ?? 'Jan';
+    const hours = String(d.getUTCHours()).padStart(2, '0');
+    const minutes = String(d.getUTCMinutes()).padStart(2, '0');
+    return includeUtcSuffix
+      ? `${day} ${month} ${hours}:${minutes} UTC`
+      : `${day} ${month} ${hours}:${minutes}`;
+  };
+
+  const nowEpochSec = Math.floor(now.getTime() / 1000);
+  const default24hStartSec = nowEpochSec - 24 * 3600;
+
   const ohlcvRoot = asRecord(inputs.poolOhlcv);
   const ohlcvData = ohlcvRoot ? asRecord(ohlcvRoot.data) : null;
   const ohlcvAttrs = ohlcvData ? asRecord(ohlcvData.attributes) : null;
@@ -907,16 +983,33 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
     ohlcvAttrs && Array.isArray(ohlcvAttrs.ohlcv_list) ? ohlcvAttrs.ohlcv_list : null;
 
   let windowSwingPct: number | null = null;
+  let windowLowPrice: number | null = null;
+  let windowHighPrice: number | null = null;
+  let windowLowTimestamp: number | null = null;
+  let windowHighTimestamp: number | null = null;
   let maxCandleMovePct: number | null = null;
+  let flaggedCandleSignedPct: number | null = null;
+  let flaggedCandleOpen: number | null = null;
+  let flaggedCandleClose: number | null = null;
+  let flaggedCandleTimestamp: number | null = null;
   let candleCount = 0;
 
   if (ohlcvList && ohlcvList.length > 0) {
     let minLow = Number.POSITIVE_INFINITY;
     let maxHigh = 0;
-    let maxSingleMove = 0;
+    let minLowTs: number | null = null;
+    let maxHighTs: number | null = null;
+    let maxSingleMove = -1;
 
     for (const row of ohlcvList) {
       if (!Array.isArray(row) || row.length < 5) continue;
+      const rawTs = asNumber(row[0]);
+      const tsSec =
+        rawTs !== null && rawTs > 0
+          ? rawTs > 1e12
+            ? Math.floor(rawTs / 1000)
+            : Math.floor(rawTs)
+          : nowEpochSec;
       const open = asNumber(row[1]);
       const high = asNumber(row[2]);
       const low = asNumber(row[3]);
@@ -932,15 +1025,34 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
         continue;
       }
       candleCount += 1;
-      if (low < minLow) minLow = low;
-      if (high > maxHigh) maxHigh = high;
-      const candleMove = (Math.abs(close - open) / open) * 100;
-      if (candleMove > maxSingleMove) maxSingleMove = candleMove;
+      if (low < minLow) {
+        minLow = low;
+        minLowTs = tsSec;
+      }
+      if (high > maxHigh) {
+        maxHigh = high;
+        maxHighTs = tsSec;
+      }
+      const signedMove = ((close - open) / open) * 100;
+      const candleMove = Math.abs(signedMove);
+      if (candleMove > maxSingleMove) {
+        maxSingleMove = candleMove;
+        flaggedCandleSignedPct = Number(signedMove.toFixed(2));
+        flaggedCandleOpen = open;
+        flaggedCandleClose = close;
+        flaggedCandleTimestamp = tsSec;
+      }
     }
 
     if (candleCount > 0 && Number.isFinite(minLow) && minLow > 0) {
       windowSwingPct = Number((((maxHigh - minLow) / minLow) * 100).toFixed(2));
-      maxCandleMovePct = Number(maxSingleMove.toFixed(2));
+      windowLowPrice = minLow;
+      windowHighPrice = maxHigh;
+      const resolvedLowTs = minLowTs ?? default24hStartSec;
+      const resolvedHighTs = maxHighTs ?? nowEpochSec;
+      windowLowTimestamp = Math.min(resolvedLowTs, resolvedHighTs);
+      windowHighTimestamp = Math.max(resolvedLowTs, resolvedHighTs);
+      maxCandleMovePct = Number(Math.max(0, maxSingleMove).toFixed(2));
     }
   }
 
@@ -965,11 +1077,65 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
     }
 
     const parts: string[] = [];
-    if (windowSwingPct !== null)
-      parts.push(`${windowSwingPct.toFixed(1)}% range (${candleCount}h)`);
-    if (priceChange24hPct !== null) {
-      const sign = priceChange24hPct > 0 ? '+' : '';
-      parts.push(`24h ${sign}${priceChange24hPct.toFixed(1)}%`);
+    const impliedStart24h =
+      priceUsd !== null &&
+      priceUsd > 0 &&
+      priceChange24hPct !== null &&
+      1 + priceChange24hPct / 100 > 0
+        ? priceUsd / (1 + priceChange24hPct / 100)
+        : null;
+
+    if (
+      priceChange24hPct !== null &&
+      priceChange24hPct > (windowSwingPct ?? 0) &&
+      impliedStart24h !== null &&
+      priceUsd !== null
+    ) {
+      const startStr = formatScoringUtcDateTime(default24hStartSec, false);
+      const endStr = formatScoringUtcDateTime(nowEpochSec, true);
+      parts.push(
+        `+${priceChange24hPct.toFixed(1)}% ${PRICE_MOVE_DEF_ROLLING_24H}: ${formatRulePriceUsd(impliedStart24h)} on ${startStr} to ${formatRulePriceUsd(priceUsd)} on ${endStr}`,
+      );
+    } else if (
+      windowSwingPct !== null &&
+      windowLowPrice !== null &&
+      windowHighPrice !== null
+    ) {
+      const lowTs = windowLowTimestamp ?? default24hStartSec;
+      const highTs = windowHighTimestamp ?? nowEpochSec;
+      const startStr = formatScoringUtcDateTime(lowTs, false);
+      const endStr = formatScoringUtcDateTime(highTs, true);
+      parts.push(
+        `+${windowSwingPct.toFixed(1)}% ${PRICE_MOVE_DEF_ROLLING_24H}: ${formatRulePriceUsd(windowLowPrice)} on ${startStr} to ${formatRulePriceUsd(windowHighPrice)} on ${endStr}`,
+      );
+    }
+
+    if (
+      flaggedCandleSignedPct !== null &&
+      flaggedCandleOpen !== null &&
+      flaggedCandleClose !== null
+    ) {
+      const sign = flaggedCandleSignedPct >= 0 ? '+' : '';
+      const candleTs = flaggedCandleTimestamp ?? nowEpochSec;
+      const candleTimeStr = formatScoringUtcDateTime(candleTs, true);
+      parts.push(
+        `${sign}${flaggedCandleSignedPct.toFixed(1)}% ${PRICE_MOVE_DEF_CANDLE_OC}, 1h candle on ${candleTimeStr}: ${formatRulePriceUsd(flaggedCandleOpen)} to ${formatRulePriceUsd(flaggedCandleClose)}`,
+      );
+    } else if (priceChange24hPct !== null) {
+      const sign = priceChange24hPct >= 0 ? '+' : '';
+      const startPrice = impliedStart24h ?? priceUsd ?? 0;
+      const endPrice = priceUsd ?? startPrice;
+      const startStr = formatScoringUtcDateTime(default24hStartSec, false);
+      const endStr = formatScoringUtcDateTime(nowEpochSec, true);
+      if (priceChange24hPct >= 0 && parts.length === 0) {
+        parts.push(
+          `${sign}${priceChange24hPct.toFixed(1)}% ${PRICE_MOVE_DEF_ROLLING_24H}: ${formatRulePriceUsd(startPrice)} on ${startStr} to ${formatRulePriceUsd(endPrice)} on ${endStr}`,
+        );
+      } else {
+        parts.push(
+          `${sign}${priceChange24hPct.toFixed(1)}% ${PRICE_MOVE_DEF_CANDLE_OC}, 24h window on ${endStr}: ${formatRulePriceUsd(startPrice)} to ${formatRulePriceUsd(endPrice)}`,
+        );
+      }
     }
 
     rules.push({
@@ -1157,7 +1323,38 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
 
   const rawScore = rules.reduce((acc, r) => acc + r.points, 0);
   const score = Math.max(0, Math.min(100, rawScore));
-  const verdict = computeVerdict(score);
+  const baseVerdict = computeVerdict(score);
+
+  // Verdict floor rule:
+  // If the recent price swing signal is at its maximum points, OR top pool liquidity is under $50K,
+  // OR the oldest pool is under 7 days old, the verdict can never be below "Elevated risk"
+  // even if the numeric score is lower. Keep the numeric score unchanged.
+  const floorTriggers: string[] = [];
+  const priceSwingRule = rules.find((r) => r.id === 'price_swing');
+  if (
+    priceSwingRule &&
+    priceSwingRule.maxPoints > 0 &&
+    priceSwingRule.points >= priceSwingRule.maxPoints
+  ) {
+    floorTriggers.push(`${priceSwingRule.signal} (${priceSwingRule.rawValue})`);
+  }
+
+  const poolLiquidityRule = rules.find((r) => r.id === 'pool_liquidity');
+  if (liquidityUsd !== null && liquidityUsd < 50_000 && poolLiquidityRule) {
+    floorTriggers.push(`${poolLiquidityRule.signal} (${poolLiquidityRule.rawValue})`);
+  }
+
+  const poolAgeRule = rules.find((r) => r.id === 'pool_age');
+  if (scoringAgeHours !== null && scoringAgeHours < 24 * 7 && poolAgeRule) {
+    floorTriggers.push(`${poolAgeRule.signal} (${poolAgeRule.rawValue})`);
+  }
+
+  const verdictFloorApplied = baseVerdict === 'Lower risk' && floorTriggers.length > 0;
+  const verdict: RiskVerdict = verdictFloorApplied ? 'Elevated risk' : baseVerdict;
+  const verdictFloorReason = verdictFloorApplied
+    ? `Verdict raised to Elevated risk because: ${floorTriggers.join(', ')}.`
+    : null;
+
   const concentrationFlag = computeConcentrationFlag(inputs.topHolders);
 
   return {
@@ -1187,6 +1384,7 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
       discordUrl,
     },
     verdict,
+    verdictFloorReason,
     score,
     confidence,
     availableCoreSignals,

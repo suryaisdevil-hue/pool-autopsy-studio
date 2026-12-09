@@ -297,3 +297,28 @@ test('fetchPoolHistory validates pool address, caches hourly OHLCV for 60s, and 
     assert.equal(dailyRes.data.candles[0].timestamp, page2OldestTs);
   }
 });
+
+test('shouldDefaultLogScale defaults to true only when maxPrice > 20 * minPrice and computeChartPriceY scales prices logarithmically when enabled', async () => {
+  const { shouldDefaultLogScale, computeChartPriceY } = await import('./autopsy');
+
+  // Exactly 20x or below -> false
+  assert.equal(shouldDefaultLogScale(1.0, 5.0), false);
+  assert.equal(shouldDefaultLogScale(1.0, 20.0), false);
+  assert.equal(shouldDefaultLogScale(0, 100.0), false);
+
+  // Strictly more than 20x -> true
+  assert.equal(shouldDefaultLogScale(1.0, 20.01), true);
+  assert.equal(shouldDefaultLogScale(0.00001, 0.0005), true);
+
+  // For min=1, max=100, price=10 is the geometric midpoint (50% of height in log scale, ~9.09% from bottom in linear scale)
+  const padTop = 20;
+  const priceHeight = 100;
+  const yLogMid = computeChartPriceY(10, 1, 100, padTop, priceHeight, true);
+  const yLinearMid = computeChartPriceY(10, 1, 100, padTop, priceHeight, false);
+
+  assert.equal(Number(yLogMid.toFixed(2)), 70.0); // padTop(20) + 100 - 0.5 * 100 = 70
+  assert.equal(Number(yLinearMid.toFixed(2)), 110.91); // padTop(20) + 100 - (9/99)*100 = 110.91
+  assert.equal(computeChartPriceY(1, 1, 100, padTop, priceHeight, true), 120);
+  assert.equal(computeChartPriceY(100, 1, 100, padTop, priceHeight, true), 20);
+});
+

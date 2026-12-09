@@ -24,12 +24,26 @@ export function buildTokenInfoUrl(address: string): string {
 export function buildTopHoldersUrl(
   address: string,
   holders: number | 'max' = 40,
+  options?: { includePnlDetails?: boolean },
 ): string {
-  return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/top_holders?holders=${encodeURIComponent(String(holders))}`;
+  const includePnl = options?.includePnlDetails ?? true;
+  const pnlSuffix = includePnl ? '&include_pnl_details=true' : '';
+  return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/top_holders?holders=${encodeURIComponent(String(holders))}${pnlSuffix}`;
 }
 
-export function buildTopTradersUrl(address: string): string {
-  return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/top_traders`;
+export function buildTopTradersUrl(
+  address: string,
+  options?: { traders?: number; includeAddressLabel?: boolean },
+): string {
+  const traders = options?.traders ?? 50;
+  const includeAddressLabel = options?.includeAddressLabel ?? true;
+  const params = new URLSearchParams({
+    traders: String(traders),
+  });
+  if (includeAddressLabel) {
+    params.set('include_address_label', 'true');
+  }
+  return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/top_traders?${params.toString()}`;
 }
 
 export function buildTokenPoolsUrl(address: string): string {
