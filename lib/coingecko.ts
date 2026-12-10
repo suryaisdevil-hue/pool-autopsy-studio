@@ -46,6 +46,15 @@ export function buildTopTradersUrl(
   return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/top_traders?${params.toString()}`;
 }
 
+export type CoinGeckoHoldersChartDays = '7' | '30' | 'max';
+
+export function buildTokenHoldersChartUrl(
+  address: string,
+  days: CoinGeckoHoldersChartDays = '30',
+): string {
+  return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/holders_chart?days=${encodeURIComponent(days)}`;
+}
+
 export function buildTokenPoolsUrl(address: string): string {
   return `${COINGECKO_BASE_URL}/onchain/networks/solana/tokens/${encodeURIComponent(address)}/pools?page=1&sort=h24_volume_usd_desc`;
 }

@@ -13,7 +13,7 @@ import {
 } from './lib/coingecko.ts';
 import { fetchDiscoverPools } from './lib/discover.ts';
 import { fetchTokenAutopsy } from './lib/forensicAutopsy.ts';
-import { fetchTokenHolders } from './lib/holders.ts';
+import { fetchTokenHolders, fetchTokenHoldersChart } from './lib/holders.ts';
 import { fetchTokenMigrationMap } from './lib/migration.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -94,6 +94,18 @@ export function createApiRouter() {
 
   router.get('/token/:address/holders', async (req, res) => {
     const outcome = await fetchTokenHolders(req.params.address);
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ error: outcome.error });
+      return;
+    }
+
+    res.status(200).json(outcome.data);
+  });
+
+  router.get('/token/:address/holders-chart', async (req, res) => {
+    const days = typeof req.query.days === 'string' ? req.query.days : '30';
+    const outcome = await fetchTokenHoldersChart(req.params.address, days);
 
     if (!outcome.ok) {
       res.status(outcome.status).json({ error: outcome.error });

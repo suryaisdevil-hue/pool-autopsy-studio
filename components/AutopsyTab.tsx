@@ -6,6 +6,8 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Flame,
   HelpCircle,
@@ -312,7 +314,8 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
     const points = candles.map((candle, idx) => {
       const x = xForIndex(idx);
       const yPrice = yForPrice(candle.close);
-      const vRatio = maxVolume > 0 ? Math.min(1, Math.max(0, candle.volumeUsd / maxVolume)) : 0;
+      const safeVol = Number.isFinite(candle.volumeUsd) ? Math.max(0, candle.volumeUsd) : 0;
+      const vRatio = maxVolume > 0 ? Math.min(1, Math.max(0, safeVol / maxVolume)) : 0;
       const barH = Math.max(2, vRatio * volHeight);
       const yVol = volBottom - barH;
       return {
@@ -416,7 +419,7 @@ function ZoomedEventChart({ event }: { event: AutopsyEventItem }) {
                 value: !isLogScale,
               })
             }
-            className={`inline-flex min-h-[26px] items-center gap-1.5 rounded-lg border px-2.5 py-0.5 font-mono text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-medium transition-colors ${
               isLogScale
                 ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
                 : 'border-slate-700 bg-[#111720] text-slate-300 hover:border-slate-600 hover:text-slate-100'
@@ -642,6 +645,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
     requestKey: activeRequestKey,
   });
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+  const [showAllAutopsyEvents, setShowAllAutopsyEvents] = useState<boolean>(false);
   const [isRetryingSummary, setIsRetryingSummary] = useState<boolean>(false);
   const [reportCopied, setReportCopied] = useState<boolean>(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -758,7 +762,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
             <button
               type="button"
               onClick={() => void handleManualReload(false)}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-red-400/50 bg-red-950 px-3.5 py-1.5 text-xs font-medium text-red-100 hover:bg-red-900/60"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-red-400/50 bg-red-950 px-3.5 py-1.5 text-xs font-medium text-red-100 hover:bg-red-900/60"
             >
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Retry autopsy</span>
@@ -865,7 +869,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
             type="button"
             data-testid="copy-autopsy-report-btn"
             onClick={() => void handleCopyReport()}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-emerald-400 hover:text-emerald-200"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-emerald-400 hover:text-emerald-200"
           >
             {reportCopied ? (
               <>
@@ -891,7 +895,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-testid="share-autopsy-x-btn"
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-sky-400 hover:text-sky-200"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-100 transition-colors hover:border-sky-400 hover:text-sky-200"
           >
             <Share2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
             <span>Share on X</span>
@@ -980,7 +984,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
                   poolAddress: e.target.value,
                 })
               }
-              className="min-h-[38px] max-w-xs rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+              className="min-h-[44px] max-w-xs rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
             >
               {overview.pools.map((p) => (
                 <option key={p.poolAddress} value={p.poolAddress}>
@@ -1017,7 +1021,7 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
             data-testid="retry-autopsy-summary-btn"
             disabled={isRetryingSummary}
             onClick={() => void handleManualReload(true)}
-            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-400 hover:text-emerald-200 disabled:opacity-60"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-400 hover:text-emerald-200 disabled:opacity-60"
           >
             <RefreshCw
               className={`h-3.5 w-3.5 ${isRetryingSummary ? 'animate-spin' : ''}`}
@@ -1049,81 +1053,104 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
         {data.events.length === 0 ? (
           <div
             data-testid="autopsy-no-events"
-            className="rounded-xl border border-slate-800 bg-[#0B0F14] p-5 text-sm text-slate-300"
+            className="rounded-xl bg-[#0B0F14] p-4 text-sm text-slate-300"
           >
             No crash (≥30% in 24h or ≥40% daily), pump (≥50% in 24h), volume spike (≥5x trailing
             median), or volume dried up (&lt;10% of peak 7-day average) thresholds were triggered
             in the available OHLCV history for this pool.
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-2.5">
-            {data.events.map((ev, idx) => {
-              const isSelected = selectedEvent?.id === ev.id;
-              const typeMeta = getEventTypeMeta(ev.type);
-              const TypeIcon = typeMeta.Icon;
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-2">
+              {(showAllAutopsyEvents ? data.events : data.events.slice(0, 3)).map((ev, idx) => {
+                const isSelected = selectedEvent?.id === ev.id;
+                const typeMeta = getEventTypeMeta(ev.type);
+                const TypeIcon = typeMeta.Icon;
 
-              return (
-                <button
-                  key={ev.id}
-                  type="button"
-                  data-testid={`autopsy-event-card-${idx}`}
-                  onClick={() => setSelectedEventId(ev.id)}
-                  className={`flex w-full flex-col gap-2.5 rounded-xl border p-3.5 text-left transition-colors sm:flex-row sm:items-center sm:justify-between ${
-                    isSelected
-                      ? `${typeMeta.borderClass} bg-[#0B0F14]`
-                      : 'border-slate-800 bg-[#0B0F14]/60 hover:border-slate-700 hover:bg-[#0B0F14]'
-                  }`}
-                >
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold ${typeMeta.badgeClass}`}
-                      >
-                        <TypeIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>{typeMeta.label}</span>
-                      </span>
-                      <span className="font-mono text-xs text-slate-300">
-                        {formatEventTimestamp(ev.timestamp)}
-                      </span>
-                      <span className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
-                        {ev.timeframe === 'hour' ? '24h hourly window' : 'Daily candle'}
-                      </span>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
-                      <span data-testid={`autopsy-event-price-move-${idx}`}>
-                        Price move:{' '}
-                        <strong
-                          className={`font-mono ${
-                            ev.pctChange < 0 ? 'text-red-300' : 'text-emerald-300'
-                          }`}
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    data-testid={`autopsy-event-card-${idx}`}
+                    onClick={() => setSelectedEventId(ev.id)}
+                    className={`flex min-h-[44px] w-full flex-col gap-2 rounded-xl border p-3 text-left transition-colors sm:flex-row sm:items-center sm:justify-between ${
+                      isSelected
+                        ? `${typeMeta.borderClass} bg-[#0B0F14]`
+                        : 'border-slate-800 bg-[#0B0F14]/60 hover:border-slate-700 hover:bg-[#0B0F14]'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-semibold ${typeMeta.badgeClass}`}
                         >
-                          {formatAutopsyEventPriceMove(ev)}
-                        </strong>
+                          <TypeIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{typeMeta.label}</span>
+                        </span>
+                        <span className="font-mono text-xs text-slate-300">
+                          {formatEventTimestamp(ev.timestamp)}
+                        </span>
+                        <span className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-slate-400">
+                          {ev.timeframe === 'hour' ? '24h hourly window' : 'Daily candle'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+                        <span data-testid={`autopsy-event-price-move-${idx}`}>
+                          Price move:{' '}
+                          <strong
+                            className={`font-mono ${
+                              ev.pctChange < 0 ? 'text-red-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            {formatAutopsyEventPriceMove(ev)}
+                          </strong>
+                        </span>
+                        <span>
+                          Volume multiple:{' '}
+                          <strong className="font-mono text-slate-100">
+                            {ev.volumeMultiple.toFixed(2)}x
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 sm:flex-col sm:items-end">
+                      <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                        Severity
                       </span>
-                      <span>
-                        Volume multiple:{' '}
-                        <strong className="font-mono text-slate-100">
-                          {ev.volumeMultiple.toFixed(2)}x
-                        </strong>
+                      <span
+                        data-testid={`autopsy-event-severity-${idx}`}
+                        className="rounded-md bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-slate-100 tabular-nums"
+                      >
+                        {ev.severityScore} / 100
                       </span>
                     </div>
-                  </div>
+                  </button>
+                );
+              })}
+            </div>
 
-                  <div className="flex items-center justify-between gap-3 sm:flex-col sm:items-end">
-                    <span className="text-[11px] uppercase tracking-wider text-slate-400">
-                      Severity
-                    </span>
-                    <span
-                      data-testid={`autopsy-event-severity-${idx}`}
-                      className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-xs font-bold text-slate-100 tabular-nums"
-                    >
-                      {ev.severityScore} / 100
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+            {data.events.length > 3 && (
+              <button
+                type="button"
+                data-testid="autopsy-show-all-events-btn"
+                aria-expanded={showAllAutopsyEvents}
+                onClick={() => setShowAllAutopsyEvents((prev) => !prev)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#0B0F14] px-3.5 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:text-emerald-200"
+              >
+                <span>
+                  {showAllAutopsyEvents
+                    ? 'Show top 3 events'
+                    : `Show all ${data.events.length} events`}
+                </span>
+                {showAllAutopsyEvents ? (
+                  <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1213,9 +1240,40 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
         </div>
       )}
 
+      {/* Signal Availability Status Bar */}
+      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+        <span className="font-medium text-slate-300">Data signals:</span>
+        <span className="rounded bg-[#0B0F14] px-2 py-0.5 font-mono">
+          Daily OHLCV: {data.signals.dailyOhlcv}
+        </span>
+        <span className="rounded bg-[#0B0F14] px-2 py-0.5 font-mono">
+          Hourly OHLCV: {data.signals.hourlyOhlcv}
+        </span>
+        <span className="rounded bg-[#0B0F14] px-2 py-0.5 font-mono">
+          Pools: {data.signals.pools}
+        </span>
+        <span className="rounded bg-[#0B0F14] px-2 py-0.5 font-mono">
+          Migration: {data.signals.migration}
+        </span>
+        <span className="rounded bg-[#0B0F14] px-2 py-0.5 font-mono">
+          News: {data.signals.news}
+        </span>
+      </div>
+
+      {/* Mandatory Disclaimer Note */}
+      <div
+        data-testid="autopsy-disclaimer-note"
+        className="rounded-lg bg-[#0B0F14] p-3 text-xs leading-relaxed text-slate-300"
+      >
+        <p className="text-slate-300">
+          This autopsy shows what the data recorded around each event. It cannot prove why it
+          happened. Not financial advice.
+        </p>
+      </div>
+
       <p
         data-testid="tab-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#0B0F14] px-4 py-2.5 text-xs text-slate-300"
+        className="rounded-lg bg-[#0B0F14] px-3.5 py-2 text-xs text-slate-300"
       >
         <a
           href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
@@ -1239,37 +1297,6 @@ export function AutopsyTab({ overview, openWalletProfile }: AutopsyTabProps) {
           On-chain data provided by GeckoTerminal
         </a>
       </p>
-
-      {/* Signal Availability Status Bar */}
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-        <span className="font-medium text-slate-300">Data signals:</span>
-        <span className="rounded border border-slate-800 bg-[#0B0F14] px-2 py-0.5 font-mono">
-          Daily OHLCV: {data.signals.dailyOhlcv}
-        </span>
-        <span className="rounded border border-slate-800 bg-[#0B0F14] px-2 py-0.5 font-mono">
-          Hourly OHLCV: {data.signals.hourlyOhlcv}
-        </span>
-        <span className="rounded border border-slate-800 bg-[#0B0F14] px-2 py-0.5 font-mono">
-          Pools: {data.signals.pools}
-        </span>
-        <span className="rounded border border-slate-800 bg-[#0B0F14] px-2 py-0.5 font-mono">
-          Migration: {data.signals.migration}
-        </span>
-        <span className="rounded border border-slate-800 bg-[#0B0F14] px-2 py-0.5 font-mono">
-          News: {data.signals.news}
-        </span>
-      </div>
-
-      {/* Mandatory Disclaimer Note */}
-      <div
-        data-testid="autopsy-disclaimer-note"
-        className="rounded-lg border border-slate-800/90 bg-[#0B0F14] p-3 text-xs leading-relaxed text-slate-300"
-      >
-        <p className="text-slate-300">
-          This autopsy shows what the data recorded around each event. It cannot prove why it
-          happened. Not financial advice.
-        </p>
-      </div>
     </section>
   );
 }

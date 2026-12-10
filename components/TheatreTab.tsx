@@ -312,7 +312,7 @@ function TheatrePoolMiniChart({
                 value: !isLogScale,
               })
             }
-            className={`inline-flex min-h-[26px] items-center gap-1.5 rounded-lg border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors ${
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-[11px] font-medium transition-colors ${
               isLogScale
                 ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
                 : 'border-slate-700 bg-[#111720] text-slate-300 hover:border-slate-600 hover:text-slate-100'
@@ -378,7 +378,8 @@ function TheatrePoolMiniChart({
         {/* Volume Bars */}
         {candles.map((c, idx) => {
           const x = getX(idx);
-          const barH = Math.max(2, (c.volumeUsd / maxVolume) * volHeight);
+          const safeVol = Number.isFinite(c.volumeUsd) ? Math.max(0, c.volumeUsd) : 0;
+          const barH = Math.max(2, (safeVol / Math.max(maxVolume, 1)) * volHeight);
           const y = volTop + volHeight - barH;
           const isMarkerCandle = idx === closestIdx;
           return (
@@ -700,7 +701,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
       className="space-y-5 rounded-xl border border-slate-800 bg-[#111720] p-4 sm:p-6"
     >
       {/* Header + Pool Selector */}
-      <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-[#0B0F14] p-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 rounded-xl bg-[#0B0F14] p-3.5 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-emerald-300">
             <Activity className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -737,7 +738,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                   poolAddress: e.target.value,
                 })
               }
-              className="min-h-[38px] max-w-xs rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+              className="min-h-[44px] max-w-xs rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
             >
               {overview.pools.map((p) => (
                 <option key={p.poolAddress} value={p.poolAddress}>
@@ -754,7 +755,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
       {!enoughEvents || !currentEvent ? (
         <div
           data-testid="theatre-not-enough-events"
-          className="rounded-xl border border-slate-800 bg-[#0B0F14] p-6 text-sm font-medium text-slate-200"
+          className="rounded-xl bg-[#0B0F14] p-4 text-sm font-medium text-slate-200"
         >
           {NOT_ENOUGH_THEATRE_EVENTS_TEXT}
         </div>
@@ -763,9 +764,9 @@ export function TheatreTab({ overview }: TheatreTabProps) {
           {/* Mobile-First Replay Controls + Step N of M + Progress Bar */}
           <div
             data-testid="theatre-controls-card"
-            className="space-y-3.5 rounded-xl border border-slate-800 bg-[#0B0F14] p-4"
+            className="space-y-3 rounded-xl bg-[#0B0F14] p-3.5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
               {/* Play, Pause, Step back, Step forward */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -773,7 +774,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                   data-testid="theatre-play-btn"
                   disabled={isPlaying}
                   onClick={handlePlay}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Play className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Play</span>
@@ -784,7 +785,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                   data-testid="theatre-pause-btn"
                   disabled={!isPlaying}
                   onClick={handlePause}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#111720] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Pause</span>
@@ -795,7 +796,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                   data-testid="theatre-step-back-btn"
                   disabled={currentStepIndex <= 0}
                   onClick={handleStepBack}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#111720] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Step back</span>
@@ -806,7 +807,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                   data-testid="theatre-step-forward-btn"
                   disabled={currentStepIndex >= totalSteps - 1}
                   onClick={handleStepForward}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#111720] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#111720] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <span>Step forward</span>
                   <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
@@ -818,7 +819,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                 role="group"
                 aria-label="Replay speed"
                 data-testid="theatre-speed-controls"
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-[#111720] p-1"
+                className="inline-flex items-center gap-1 rounded-lg bg-[#111720] p-1"
               >
                 <span className="px-2 text-[11px] font-medium text-slate-400">
                   Speed
@@ -832,7 +833,7 @@ export function TheatreTab({ overview }: TheatreTabProps) {
                       data-testid={`theatre-speed-${spd}x`}
                       aria-pressed={isSelected}
                       onClick={() => handleChangeSpeed(spd)}
-                      className={`min-h-[30px] rounded-md px-2.5 py-1 font-mono text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] rounded-md px-3 py-1 font-mono text-xs font-semibold transition-colors ${
                         isSelected
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/50'
                           : 'text-slate-400 hover:text-slate-200'

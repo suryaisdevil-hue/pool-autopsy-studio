@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Info,
@@ -18,12 +20,17 @@ import {
   computeConcentrationForHolders,
   EXCEEDS_MODEL_RANGE_TEXT,
   formatHolderWalletLabel,
+  HOLDERS_CHART_DAYS_OPTIONS,
+  HOLDERS_HISTORY_UNAVAILABLE_TEXT,
   LIQUIDITY_DEPTH_TEST_DESCRIPTION,
   LIQUIDITY_DEPTH_TEST_TITLE,
   type ConstellationHolderItem,
+  type HoldersChartDays,
+  type TokenHoldersChartPayload,
   type TokenHoldersPayload,
   type WalletProfileData,
 } from '@/lib/holders';
+import { formatSnapshotUtcTimestamp } from '@/lib/memory';
 import { formatRulePriceUsd, formatUsdCompact } from '@/lib/scoring';
 
 interface HoldersTabProps {
@@ -250,25 +257,56 @@ export function HoldersTab({
 
   if (data.status === 'unavailable' || data.holders.length === 0 || !data.concentration) {
     return (
-      <section
-        data-testid="holders-unavailable"
-        className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-6 text-sm text-amber-100"
-      >
-        <div className="space-y-2">
-          <h2 className="font-semibold text-amber-100">
-            Holder Constellation unavailable
-          </h2>
-          <p className="text-xs leading-relaxed text-amber-200/90">
-            {data.error ??
-              'Top holders data is currently unavailable from CoinGecko for this token.'}
-          </p>
-          {totalHoldersCount !== null && (
-            <p className="font-mono text-xs text-slate-300">
-              Total holder count: {totalHoldersCount.toLocaleString('en-US')}
+      <div className="flex flex-col gap-4" data-testid="holders-constellation-tab">
+        <section
+          data-testid="holders-unavailable"
+          className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-4 text-sm text-amber-100"
+        >
+          <div className="space-y-1.5">
+            <h2 className="font-semibold text-amber-100">
+              Holder Constellation unavailable
+            </h2>
+            <p className="text-xs leading-relaxed text-amber-200/90">
+              {data.error ??
+                'Top holders data is currently unavailable from CoinGecko for this token.'}
             </p>
-          )}
-        </div>
-      </section>
+            {totalHoldersCount !== null && (
+              <p className="font-mono text-xs text-slate-300">
+                Total holder count: {totalHoldersCount.toLocaleString('en-US')}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <HolderCountHistorySection key={overview.address} address={overview.address} />
+
+        <p
+          data-testid="tab-coingecko-attribution"
+          className="rounded-lg border border-slate-800/90 bg-[#111720] px-3.5 py-2 text-xs text-slate-300"
+        >
+          <a
+            href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="tab-coingecko-api-link"
+            className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+          >
+            Powered by CoinGecko API
+          </a>
+          <span className="mx-1.5 text-slate-500" aria-hidden="true">
+            ·
+          </span>
+          <a
+            href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="tab-geckoterminal-link"
+            className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+          >
+            On-chain data provided by GeckoTerminal
+          </a>
+        </p>
+      </div>
     );
   }
 
@@ -629,7 +667,7 @@ export function HoldersTab({
                         type="button"
                         data-testid="copy-holder-address-btn"
                         onClick={() => void handleCopyHolderAddress(selectedHolder.address)}
-                        className="inline-flex min-h-[32px] items-center gap-1.5 rounded-md border border-slate-700 bg-[#0B0F14] px-2.5 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-500/60 hover:text-emerald-200"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-slate-700 bg-[#0B0F14] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-500/60 hover:text-emerald-200"
                       >
                         {copiedAddress === selectedHolder.address ? (
                           <>
@@ -650,7 +688,7 @@ export function HoldersTab({
                           target="_blank"
                           rel="noopener noreferrer"
                           aria-label="View holder on Solscan"
-                          className="inline-flex min-h-[32px] items-center justify-center rounded-md border border-slate-700 bg-[#0B0F14] px-2 py-1 text-slate-300 transition-colors hover:border-slate-500 hover:text-slate-100"
+                          className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-slate-700 bg-[#0B0F14] px-2.5 py-1.5 text-slate-300 transition-colors hover:border-slate-500 hover:text-slate-100"
                         >
                           <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                         </a>
@@ -701,7 +739,7 @@ export function HoldersTab({
                       type="button"
                       data-testid="toggle-wallet-profile-btn"
                       onClick={handleCloseProfile}
-                      className="inline-flex min-h-[36px] w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#111720] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#111720] px-3.5 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100"
                     >
                       <X className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                       <span>Close Wallet Profile (Rank #{selectedHolder.rank})</span>
@@ -711,7 +749,7 @@ export function HoldersTab({
                       type="button"
                       data-testid="open-wallet-profile-btn"
                       onClick={() => handleOpenProfileForRank(selectedHolder.rank)}
-                      className="inline-flex min-h-[36px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-950/60"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-950/40 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-950/60"
                     >
                       <UserCheck className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
                       <span>Open Wallet Profile (Rank #{selectedHolder.rank})</span>
@@ -785,6 +823,9 @@ export function HoldersTab({
         </div>
       </section>
 
+      {/* Holder count over time section (CoinGecko holders_chart: 7, 30, max days) */}
+      <HolderCountHistorySection key={overview.address} address={overview.address} />
+
       <p
         data-testid="tab-coingecko-attribution"
         className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
@@ -815,6 +856,361 @@ export function HoldersTab({
   );
 }
 
+type HoldersChartFetchState =
+  | { status: 'loading' }
+  | { status: 'loaded'; data: TokenHoldersChartPayload }
+  | { status: 'unavailable'; message: string };
+
+async function fetchHoldersChartClient(
+  address: string,
+  days: HoldersChartDays,
+  signal?: AbortSignal,
+): Promise<HoldersChartFetchState> {
+  try {
+    const response = await fetch(
+      `/api/token/${encodeURIComponent(address)}/holders-chart?days=${encodeURIComponent(days)}`,
+      {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        cache: 'no-store',
+        signal,
+      },
+    );
+    if (!response.ok) {
+      return {
+        status: 'unavailable',
+        message: HOLDERS_HISTORY_UNAVAILABLE_TEXT,
+      };
+    }
+    const parsed = (await response.json()) as TokenHoldersChartPayload;
+    if (!parsed || parsed.status !== 'ok' || !Array.isArray(parsed.points) || parsed.points.length === 0) {
+      return {
+        status: 'unavailable',
+        message: parsed?.message || HOLDERS_HISTORY_UNAVAILABLE_TEXT,
+      };
+    }
+    return {
+      status: 'loaded',
+      data: parsed,
+    };
+  } catch {
+    return {
+      status: 'unavailable',
+      message: HOLDERS_HISTORY_UNAVAILABLE_TEXT,
+    };
+  }
+}
+
+function HolderCountHistorySection({ address }: { address: string }) {
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const [selectedDays, setSelectedDays] = useState<HoldersChartDays>('30');
+  const [chartState, setChartState] = useState<HoldersChartFetchState>({ status: 'loading' });
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    void fetchHoldersChartClient(address, selectedDays, controller.signal).then((next) => {
+      if (active) {
+        setChartState(next);
+      }
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [address, selectedDays]);
+
+  const handleSelectDays = (daysOpt: HoldersChartDays) => {
+    if (daysOpt !== selectedDays) {
+      setChartState({ status: 'loading' });
+      setSelectedDays(daysOpt);
+    }
+  };
+
+  const renderChartBody = () => {
+    if (chartState.status === 'loading') {
+      return (
+        <div
+          data-testid="holder-history-loading"
+          className="flex h-40 items-center justify-center gap-2.5 rounded-lg bg-[#0B0F14] p-4 text-xs text-slate-400"
+        >
+          <Loader2 className="h-4 w-4 animate-spin text-emerald-400" aria-hidden="true" />
+          <span>Loading holder count history from CoinGecko holders_chart...</span>
+        </div>
+      );
+    }
+
+    if (chartState.status === 'unavailable') {
+      return (
+        <div
+          data-testid="holder-history-unavailable"
+          className="rounded-lg bg-amber-950/25 px-3.5 py-2.5 text-xs font-medium text-amber-200"
+        >
+          {HOLDERS_HISTORY_UNAVAILABLE_TEXT}
+        </div>
+      );
+    }
+
+    const { data } = chartState;
+    const points = data.points;
+    const width = 640;
+    const height = 190;
+    const padLeft = 64;
+    const padRight = 18;
+    const padTop = 18;
+    const padBottom = 28;
+    const plotW = width - padLeft - padRight;
+    const plotH = height - padTop - padBottom;
+
+    const minVal = data.minHolders ?? points[0].holdersCount;
+    const maxVal = data.maxHolders ?? points[0].holdersCount;
+    const spanVal = Math.max(1, maxVal - minVal);
+    const minTs = points[0].timestampMs;
+    const maxTs = points[points.length - 1].timestampMs;
+    const spanTs = Math.max(1, maxTs - minTs);
+
+    const coords = points.map((pt, idx) => {
+      const x =
+        points.length === 1
+          ? padLeft + plotW / 2
+          : spanTs > 0
+            ? padLeft + ((pt.timestampMs - minTs) / spanTs) * plotW
+            : padLeft + (idx / Math.max(1, points.length - 1)) * plotW;
+      const y =
+        maxVal === minVal
+          ? padTop + plotH / 2
+          : padTop + plotH - ((pt.holdersCount - minVal) / spanVal) * plotH;
+      return { x, y, pt };
+    });
+
+    const polylinePoints = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(' ');
+    const areaPath =
+      coords.length > 1
+        ? `M ${coords[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} ` +
+          coords.map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ') +
+          ` L ${coords[coords.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
+        : '';
+
+    const firstPt = points[0];
+    const lastPt = points[points.length - 1];
+    const netHolders = data.netChangeHolders ?? 0;
+    const netSign = netHolders > 0 ? '+' : '';
+    const netPct = data.netChangePct;
+    const netPctSign = netPct !== null && netPct > 0 ? '+' : '';
+
+    return (
+      <div className="space-y-3" data-testid="holder-history-chart-content">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <div className="rounded-lg bg-[#0B0F14] p-2.5">
+            <div className="text-[11px] text-slate-400">
+              Start of window ({formatSnapshotUtcTimestamp(firstPt.timestampMs)})
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums">
+              {firstPt.holdersCount.toLocaleString('en-US')} holders
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#0B0F14] p-2.5">
+            <div className="text-[11px] text-slate-400">
+              Latest recorded ({formatSnapshotUtcTimestamp(lastPt.timestampMs)})
+            </div>
+            <div className="mt-0.5 font-mono text-sm font-bold text-emerald-300 tabular-nums">
+              {lastPt.holdersCount.toLocaleString('en-US')} holders
+            </div>
+          </div>
+
+          <div className="rounded-lg bg-[#0B0F14] p-2.5">
+            <div className="text-[11px] text-slate-400">Net holder count change in window</div>
+            <div
+              className={`mt-0.5 font-mono text-sm font-bold tabular-nums ${
+                netHolders >= 0 ? 'text-emerald-300' : 'text-amber-300'
+              }`}
+            >
+              {netSign}
+              {netHolders.toLocaleString('en-US')} holders
+              {netPct !== null ? ` (${netPctSign}${netPct.toFixed(2)}%)` : ''}
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-hidden rounded-lg bg-[#0B0F14] p-2.5">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="h-44 w-full select-none"
+            role="img"
+            aria-label={`Holder count over time chart (${selectedDays} days) from CoinGecko holders_chart`}
+            data-testid="holder-history-svg"
+          >
+            <defs>
+              <linearGradient id="holder-history-area" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#10B981" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="#10B981" stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+
+            {[0, 0.5, 1].map((ratio) => {
+              const y = padTop + ratio * plotH;
+              const val = Math.round(maxVal - ratio * (maxVal - minVal));
+              return (
+                <g key={ratio}>
+                  <line
+                    x1={padLeft}
+                    y1={y}
+                    x2={width - padRight}
+                    y2={y}
+                    stroke="#1E293B"
+                    strokeWidth="1"
+                    strokeDasharray="3 3"
+                  />
+                  <text
+                    x={padLeft - 6}
+                    y={y + 3}
+                    textAnchor="end"
+                    fill="#94A3B8"
+                    fontSize="10"
+                    fontFamily="monospace"
+                  >
+                    {val.toLocaleString('en-US')}
+                  </text>
+                </g>
+              );
+            })}
+
+            {areaPath && <path d={areaPath} fill="url(#holder-history-area)" />}
+
+            {coords.length > 1 && (
+              <polyline
+                fill="none"
+                stroke="#10B981"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                points={polylinePoints}
+              />
+            )}
+
+            {coords.map((c, idx) => (
+              <circle
+                key={c.pt.timestampMs}
+                cx={c.x}
+                cy={c.y}
+                r={idx === 0 || idx === coords.length - 1 ? 3.5 : 2.2}
+                fill="#10B981"
+                stroke="#0B0F14"
+                strokeWidth="1"
+              >
+                <title>
+                  {`${formatSnapshotUtcTimestamp(c.pt.timestampMs)}: ${c.pt.holdersCount.toLocaleString('en-US')} holders`}
+                </title>
+              </circle>
+            ))}
+
+            <text
+              x={padLeft}
+              y={height - 6}
+              textAnchor="start"
+              fill="#94A3B8"
+              fontSize="10"
+              fontFamily="monospace"
+            >
+              {formatSnapshotUtcTimestamp(firstPt.timestampMs)}
+            </text>
+            {points.length > 1 && (
+              <text
+                x={width - padRight}
+                y={height - 6}
+                textAnchor="end"
+                fill="#94A3B8"
+                fontSize="10"
+                fontFamily="monospace"
+              >
+                {formatSnapshotUtcTimestamp(lastPt.timestampMs)}
+              </text>
+            )}
+          </svg>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <section
+      aria-label="Holder count over time"
+      data-testid="holder-count-over-time-section"
+      className="rounded-xl border border-slate-800 bg-[#111720]"
+    >
+      <button
+        type="button"
+        data-testid="holder-history-toggle"
+        aria-expanded={isOpen}
+        onClick={() => setIsOpen((prev) => !prev)}
+        className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:text-emerald-300"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Users className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+          <span className="text-sm font-semibold text-slate-100">Holder count over time</span>
+          <span className="font-mono text-[11px] text-slate-400">
+            · CoinGecko holders_chart (7d, 30d, max)
+          </span>
+        </div>
+        {isOpen ? (
+          <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+        ) : (
+          <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+        )}
+      </button>
+
+      {isOpen && (
+        <div
+          data-testid="holder-history-expanded"
+          className="space-y-3 border-t border-slate-800/80 px-4 py-3.5"
+        >
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <p
+              data-testid="holder-history-source-label"
+              className="font-mono text-[11px] text-slate-400"
+            >
+              CoinGecko data · Source: CoinGecko holders_chart (days={selectedDays}, cached 5 minutes)
+            </p>
+
+            <div
+              role="group"
+              aria-label="Holder count history range"
+              className="inline-flex items-center gap-1 rounded-lg bg-[#0B0F14] p-1 self-start sm:self-center"
+            >
+              {HOLDERS_CHART_DAYS_OPTIONS.map((daysOpt) => {
+                const isSelected = selectedDays === daysOpt;
+                const label =
+                  daysOpt === '7' ? '7 days' : daysOpt === '30' ? '30 days' : 'Max';
+                return (
+                  <button
+                    key={daysOpt}
+                    type="button"
+                    data-testid={`holders-chart-days-${daysOpt}`}
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelectDays(daysOpt)}
+                    className={`min-h-[44px] rounded-md px-3 py-1.5 font-mono text-xs font-medium transition-colors ${
+                      isSelected
+                        ? 'bg-emerald-500 text-slate-950 font-semibold'
+                        : 'text-slate-300 hover:bg-slate-800/80 hover:text-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {renderChartBody()}
+        </div>
+      )}
+    </section>
+  );
+}
+
 interface WalletProfilePanelProps {
   holder: ConstellationHolderItem;
   copiedAddress: string | null;
@@ -828,17 +1224,26 @@ function WalletProfilePanel({
   onCopyAddress,
   onClose,
 }: WalletProfilePanelProps) {
+  const [topTradersOpen, setTopTradersOpen] = useState<boolean>(false);
+  const [depthTableOpen, setDepthTableOpen] = useState<boolean>(false);
+  const [observedSignalsOpen, setObservedSignalsOpen] = useState<boolean>(false);
+
   const { profile } = holder;
   const { holding, pnl, topTrader, sellImpact, observedSignals } = profile;
+
+  const fullSaleRow =
+    sellImpact.rows.find((r) => r.percentageSold === 100) ??
+    sellImpact.rows[sellImpact.rows.length - 1] ??
+    null;
 
   return (
     <section
       aria-label={`Wallet Profile for Rank ${profile.rank} holder ${profile.shortAddress}`}
       data-testid="wallet-profile-card"
-      className="space-y-5 rounded-xl border border-emerald-500/40 bg-[#0B0F14] p-4 sm:p-6"
+      className="space-y-3.5 rounded-xl border border-emerald-500/40 bg-[#0B0F14] p-3.5 sm:p-4"
     >
       {/* Header: Title, Rank, Shortened Address, Copy, Explorer Link, Close */}
-      <div className="flex flex-col gap-3 border-b border-slate-800 pb-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-2.5 border-b border-slate-800/80 pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="flex items-center gap-2 text-base font-semibold text-slate-100">
@@ -850,39 +1255,17 @@ function WalletProfilePanel({
             </span>
             <span
               data-testid="wallet-profile-label-badge"
-              className={`rounded-md border px-2 py-0.5 font-mono text-xs font-medium ${
+              className={`rounded-md px-2 py-0.5 font-mono text-xs font-medium ${
                 profile.isPoolOrExchangeLabeled
-                  ? 'border-sky-500/40 bg-sky-950/40 text-sky-200'
-                  : 'border-emerald-500/40 bg-emerald-950/40 text-emerald-200'
+                  ? 'bg-sky-950/50 text-sky-200'
+                  : 'bg-emerald-950/50 text-emerald-200'
               }`}
             >
               {formatHolderWalletLabel(profile.label)}
             </span>
           </div>
-          <p className="text-xs text-slate-400">
-            Rule-based wallet inspection from CoinGecko on-chain data. While this profile is open,
-            its holding, PnL, and liquidity depth test are included in Copy report.
-          </p>
-        </div>
 
-        <button
-          type="button"
-          data-testid="close-wallet-profile-btn"
-          onClick={onClose}
-          className="inline-flex min-h-[34px] items-center justify-center gap-1.5 self-start rounded-lg border border-slate-700 bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-slate-100 sm:self-center"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Close profile</span>
-        </button>
-      </div>
-
-      {/* 1. Shortened Address with Copy & Explorer Link */}
-      <div className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-[#111720] p-3.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-0.5">
-          <div className="text-[11px] font-medium text-slate-400">
-            Wallet address (Source: {holding.source})
-          </div>
-          <div className="flex flex-wrap items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
             <span
               data-testid="wallet-profile-short-address"
               className="font-mono text-sm font-bold text-slate-100"
@@ -892,6 +1275,9 @@ function WalletProfilePanel({
             <span className="truncate font-mono text-xs text-slate-400">
               ({profile.address})
             </span>
+            <span className="font-mono text-[11px] text-slate-400">
+              · Source: {holding.source}
+            </span>
           </div>
         </div>
 
@@ -900,7 +1286,7 @@ function WalletProfilePanel({
             type="button"
             data-testid="wallet-profile-copy-address-btn"
             onClick={() => void onCopyAddress(profile.address)}
-            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0B0F14] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-emerald-500/60 hover:text-emerald-200"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:text-emerald-200"
           >
             {copiedAddress === profile.address ? (
               <>
@@ -921,451 +1307,246 @@ function WalletProfilePanel({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="wallet-profile-explorer-link"
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0B0F14] px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-500/60 hover:text-emerald-200"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#111720] px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:text-emerald-200"
             >
               <span>Solscan explorer</span>
               <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             </a>
           )}
+
+          <button
+            type="button"
+            data-testid="close-wallet-profile-btn"
+            onClick={onClose}
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#111720] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:text-slate-100"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Close profile</span>
+          </button>
         </div>
       </div>
 
-      {/* 2. Current Holding (token amount, USD value, % of supply) */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h4 className="text-xs font-semibold tracking-wide text-slate-200 uppercase">
-            Current Holding
-          </h4>
-          <span className="font-mono text-[11px] text-slate-400">
-            Source: {holding.source}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Token amount</div>
-            <div
-              data-testid="wallet-profile-token-amount"
-              className="mt-1 font-mono text-base font-bold text-slate-100 tabular-nums"
-              title={holding.tokenAmountRaw ?? undefined}
-            >
-              {formatTokenAmountNullable(holding.tokenAmount)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {holding.source} (amount)
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Current holding USD value</div>
-            <div
+      {/* 6 Key Numbers First: 1. Holding value, 2. % supply, 3. Avg buy vs price, 4. Buys/sells, 5. PnL, 6. Depth test result */}
+      <div
+        data-testid="wallet-profile-six-key-numbers"
+        className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
+      >
+        {/* Key #1: Holding value (USD value + token amount) */}
+        <div className="rounded-lg bg-[#111720] p-3">
+          <div className="text-xs font-medium text-slate-400">1. Holding value</div>
+          <div className="mt-1 flex flex-wrap items-baseline gap-2">
+            <span
               data-testid="wallet-profile-usd-value"
-              className="mt-1 font-mono text-base font-bold text-emerald-300 tabular-nums"
+              className="font-mono text-base font-bold text-emerald-300 tabular-nums"
             >
               {formatUsdNullable(holding.valueUsd)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {holding.source} (value)
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">% of supply</div>
-            <div
-              data-testid="wallet-profile-supply-pct"
-              className="mt-1 font-mono text-base font-bold text-slate-100 tabular-nums"
+            </span>
+            <span
+              data-testid="wallet-profile-token-amount"
+              className="font-mono text-xs font-semibold text-slate-200 tabular-nums"
+              title={holding.tokenAmountRaw ?? undefined}
             >
-              {holding.supplyPct !== null && Number.isFinite(holding.supplyPct)
-                ? `${holding.supplyPct.toFixed(2)}%`
-                : 'Unavailable'}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {holding.source} (percentage)
-            </div>
+              ({formatTokenAmountNullable(holding.tokenAmount)} tokens)
+            </span>
+          </div>
+          <div className="mt-1 font-mono text-[10px] text-slate-400">
+            Source: {holding.source} (value, amount)
           </div>
         </div>
-      </div>
 
-      {/* 3. PnL & Trading Activity (top_holders with include_pnl_details=true) */}
-      <div className="space-y-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h4 className="text-xs font-semibold tracking-wide text-slate-200 uppercase">
-            Entry Price, Trade Counts &amp; Profit / Loss (PnL)
-          </h4>
-          <span className="font-mono text-[11px] text-slate-400">
-            Source: {pnl.source}
-          </span>
-        </div>
-
-        <div
-          data-testid="wallet-profile-pnl-diagnostics"
-          className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-            pnl.pnlDetailsAvailable
-              ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-200'
-              : 'border-amber-500/40 bg-amber-950/20 text-amber-200'
-          }`}
-        >
-          <div data-testid="wallet-profile-pnl-unavailable">
-            {pnl.statusText}
+        {/* Key #2: % supply */}
+        <div className="rounded-lg bg-[#111720] p-3">
+          <div className="text-xs font-medium text-slate-400">2. % supply</div>
+          <div
+            data-testid="wallet-profile-supply-pct"
+            className="mt-1 font-mono text-base font-bold text-slate-100 tabular-nums"
+          >
+            {holding.supplyPct !== null && Number.isFinite(holding.supplyPct)
+              ? `${holding.supplyPct.toFixed(2)}%`
+              : 'Unavailable'}
           </div>
-          {pnl.holdersCountSummaryText !== pnl.statusText && (
-            <div
-              data-testid="wallet-profile-pnl-holders-count"
-              className="mt-1 font-mono text-[11px] text-slate-300"
-            >
-              {pnl.holdersCountSummaryText}
-            </div>
-          )}
+          <div className="mt-1 font-mono text-[10px] text-slate-400">
+            Source: {holding.source} (percentage)
+          </div>
         </div>
 
-        {/* Average buy price vs current price (percent difference, both labeled) */}
+        {/* Key #3: Avg buy vs price */}
         <div
           data-testid="wallet-profile-buy-vs-current"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-3"
+          className="rounded-lg bg-[#111720] p-3"
         >
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Average buy price (USD)</div>
-            <div
-              data-testid="wallet-profile-avg-buy-price"
-              className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-            >
-              {formatPriceUsdNullable(pnl.averageBuyPriceUsd)}
+          <div className="text-xs font-medium text-slate-400">3. Avg buy vs price</div>
+          <div className="mt-1 space-y-0.5 font-mono text-xs tabular-nums">
+            <div>
+              <span className="text-slate-400">Avg buy: </span>
+              <span
+                data-testid="wallet-profile-avg-buy-price"
+                className="font-bold text-slate-100"
+              >
+                {formatPriceUsdNullable(pnl.averageBuyPriceUsd)}
+              </span>
+              <span className="text-slate-400"> vs Price: </span>
+              <span
+                data-testid="wallet-profile-current-price"
+                className="font-bold text-slate-100"
+              >
+                {formatPriceUsdNullable(pnl.currentPriceUsd)}
+              </span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.averageBuyPriceSource}
+            <div>
+              <span className="text-slate-400">Diff: </span>
+              <span
+                data-testid="wallet-profile-buy-vs-current-diff"
+                className={`font-bold ${
+                  pnl.buyVsCurrentPricePctDiff === null
+                    ? 'text-slate-400'
+                    : pnl.buyVsCurrentPricePctDiff >= 0
+                      ? 'text-emerald-300'
+                      : 'text-red-300'
+                }`}
+              >
+                {formatSignedPctNullable(pnl.buyVsCurrentPricePctDiff)}
+              </span>
             </div>
           </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Current token price (USD)</div>
-            <div
-              data-testid="wallet-profile-current-price"
-              className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-            >
-              {formatPriceUsdNullable(pnl.currentPriceUsd)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.currentPriceSource}
-            </div>
-          </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">
-              Current price vs average buy price (% difference)
-            </div>
-            <div
-              data-testid="wallet-profile-buy-vs-current-diff"
-              className={`mt-1 font-mono text-sm font-bold tabular-nums ${
-                pnl.buyVsCurrentPricePctDiff === null
-                  ? 'text-slate-400'
-                  : pnl.buyVsCurrentPricePctDiff >= 0
-                    ? 'text-emerald-300'
-                    : 'text-red-300'
-              }`}
-            >
-              {formatSignedPctNullable(pnl.buyVsCurrentPricePctDiff)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.buyVsCurrentPriceSource}
-            </div>
+          <div className="mt-1 font-mono text-[10px] text-slate-400">
+            Source: {pnl.averageBuyPriceSource} · {pnl.currentPriceSource}
           </div>
         </div>
 
-        {/* Buy count, Sell count, Realized PnL, Unrealized PnL */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Buy count</div>
-            <div
-              data-testid="wallet-profile-buy-count"
-              className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-            >
-              {formatCountNullable(pnl.totalBuyCount)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.source} (total_buy_count)
-            </div>
+        {/* Key #4: Buys / sells */}
+        <div className="rounded-lg bg-[#111720] p-3">
+          <div className="text-xs font-medium text-slate-400">4. Buys / sells</div>
+          <div className="mt-1 flex flex-wrap items-baseline gap-2 font-mono text-sm font-bold text-slate-100 tabular-nums">
+            <span>
+              Buys:{' '}
+              <span data-testid="wallet-profile-buy-count">
+                {formatCountNullable(pnl.totalBuyCount)}
+              </span>
+            </span>
+            <span className="text-slate-500">/</span>
+            <span>
+              Sells:{' '}
+              <span data-testid="wallet-profile-sell-count">
+                {formatCountNullable(pnl.totalSellCount)}
+              </span>
+            </span>
           </div>
-
-          <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-            <div className="text-xs text-slate-400">Sell count</div>
-            <div
-              data-testid="wallet-profile-sell-count"
-              className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-            >
-              {formatCountNullable(pnl.totalSellCount)}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.source} (total_sell_count)
-            </div>
+          <div className="mt-1 font-mono text-[10px] text-slate-400">
+            Source: {pnl.source} (total_buy_count, total_sell_count)
           </div>
+        </div>
 
-          <div
-            data-testid="wallet-profile-realized-pnl"
-            className="rounded-lg border border-slate-800 bg-[#111720] p-3"
-          >
-            <div className="text-xs text-slate-400">Realized PnL (USD &amp; %)</div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-1.5 font-mono text-sm font-bold tabular-nums">
+        {/* Key #5: PnL (Realized & Unrealized + status diagnostic) */}
+        <div className="rounded-lg bg-[#111720] p-3">
+          <div className="text-xs font-medium text-slate-400">5. PnL (realized &amp; unrealized)</div>
+          <div className="mt-1 space-y-0.5 font-mono text-xs tabular-nums">
+            <div data-testid="wallet-profile-realized-pnl">
+              <span className="text-slate-400">Realized: </span>
               <span
                 data-testid="wallet-profile-realized-pnl-usd"
-                className={
+                className={`font-bold ${
                   pnl.realizedPnlUsd === null
                     ? 'text-slate-400'
                     : pnl.realizedPnlUsd >= 0
                       ? 'text-emerald-300'
                       : 'text-red-300'
-                }
+                }`}
               >
                 {formatSignedUsdNullable(pnl.realizedPnlUsd)}
-              </span>
-              <span
-                data-testid="wallet-profile-realized-pnl-pct"
-                className="text-xs text-slate-300"
-              >
+              </span>{' '}
+              <span data-testid="wallet-profile-realized-pnl-pct" className="text-slate-300">
                 ({formatSignedPctNullable(pnl.realizedPnlPct)})
               </span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.source} (realized_pnl_usd, realized_pnl_percentage)
-            </div>
-          </div>
 
-          <div
-            data-testid="wallet-profile-unrealized-pnl"
-            className="rounded-lg border border-slate-800 bg-[#111720] p-3"
-          >
-            <div className="text-xs text-slate-400">Unrealized PnL (USD &amp; %)</div>
-            <div className="mt-1 flex flex-wrap items-baseline gap-1.5 font-mono text-sm font-bold tabular-nums">
+            <div data-testid="wallet-profile-unrealized-pnl">
+              <span className="text-slate-400">Unrealized: </span>
               <span
                 data-testid="wallet-profile-unrealized-pnl-usd"
-                className={
+                className={`font-bold ${
                   pnl.unrealizedPnlUsd === null
                     ? 'text-slate-400'
                     : pnl.unrealizedPnlUsd >= 0
                       ? 'text-emerald-300'
                       : 'text-red-300'
-                }
+                }`}
               >
                 {formatSignedUsdNullable(pnl.unrealizedPnlUsd)}
-              </span>
-              <span
-                data-testid="wallet-profile-unrealized-pnl-pct"
-                className="text-xs text-slate-300"
-              >
+              </span>{' '}
+              <span data-testid="wallet-profile-unrealized-pnl-pct" className="text-slate-300">
                 ({formatSignedPctNullable(pnl.unrealizedPnlPct)})
               </span>
             </div>
-            <div className="mt-1 font-mono text-[11px] text-slate-400">
-              Source: {pnl.source} (unrealized_pnl_usd, unrealized_pnl_percentage)
-            </div>
+          </div>
+          <div
+            data-testid="wallet-profile-pnl-diagnostics"
+            className="mt-1 text-[10px] text-amber-200/90"
+          >
+            <span data-testid="wallet-profile-pnl-unavailable">{pnl.statusText}</span>
+            {pnl.holdersCountSummaryText !== pnl.statusText && (
+              <span
+                data-testid="wallet-profile-pnl-holders-count"
+                className="ml-1 font-mono text-slate-400"
+              >
+                · {pnl.holdersCountSummaryText}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+            Source: {pnl.source}
+          </div>
+        </div>
+
+        {/* Key #6: Depth test result */}
+        <div
+          data-testid="wallet-profile-depth-test-summary"
+          className="rounded-lg bg-[#111720] p-3"
+        >
+          <div className="text-xs font-medium text-slate-400">6. Depth test result (100% holding)</div>
+          <div className="mt-1 font-mono text-xs text-slate-100 tabular-nums">
+            {sellImpact.status === 'labeled_account' ? (
+              <span
+                data-testid="wallet-profile-labeled-account"
+                className="font-semibold text-sky-200"
+              >
+                Labeled account ({formatHolderWalletLabel(profile.label)})
+              </span>
+            ) : sellImpact.status === 'unavailable' || !fullSaleRow ? (
+              <span
+                data-testid="wallet-profile-sell-estimate-unavailable"
+                className="text-slate-400"
+              >
+                Unavailable
+              </span>
+            ) : fullSaleRow.exceedsModelRange ? (
+              <span className="font-semibold text-amber-200">
+                {fullSaleRow.notMeaningfulText ?? EXCEEDS_MODEL_RANGE_TEXT}
+              </span>
+            ) : (
+              <span>
+                Est. impact:{' '}
+                <strong className="text-amber-300">
+                  {fullSaleRow.estimatedPriceChangeDisplay}
+                </strong>{' '}
+                · Proceeds:{' '}
+                <strong className="text-emerald-300">
+                  {formatUsdNullable(fullSaleRow.estimatedProceedsUsd)}
+                </strong>
+              </span>
+            )}
+          </div>
+          <div className="mt-1 font-mono text-[10px] text-slate-400">
+            L = {formatUsdNullable(sellImpact.combinedLiquidityUsd)} across {sellImpact.poolsCount}{' '}
+            pool{sellImpact.poolsCount === 1 ? '' : 's'} · Source: {sellImpact.source}
           </div>
         </div>
       </div>
 
-      {/* 4. Top Traders Match (when wallet is also in top_traders) */}
-      <div className="space-y-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h4 className="text-xs font-semibold tracking-wide text-slate-200 uppercase">
-            Top Traders Match (Up to 50 Tracked Traders)
-          </h4>
-          <span className="font-mono text-[11px] text-slate-400">
-            Source: {topTrader.source}
-          </span>
-        </div>
-
-        {topTrader.matched ? (
-          <div
-            data-testid="wallet-profile-top-trader-matched"
-            className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-          >
-            <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-              <div className="text-xs text-slate-400">Average sell price (USD)</div>
-              <div
-                data-testid="wallet-profile-avg-sell-price"
-                className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-              >
-                {formatPriceUsdNullable(topTrader.averageSellPriceUsd)}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                Source: CoinGecko top_traders (average_sell_price_usd)
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-              <div className="text-xs text-slate-400">Total bought (USD)</div>
-              <div
-                data-testid="wallet-profile-total-bought-usd"
-                className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-              >
-                {formatUsdNullable(topTrader.totalBuyUsd)}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                Source: CoinGecko top_traders (total_buy_usd)
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-800 bg-[#111720] p-3">
-              <div className="text-xs text-slate-400">Total sold (USD)</div>
-              <div
-                data-testid="wallet-profile-total-sold-usd"
-                className="mt-1 font-mono text-sm font-bold text-slate-100 tabular-nums"
-              >
-                {formatUsdNullable(topTrader.totalSellUsd)}
-              </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                Source: CoinGecko top_traders (total_sell_usd)
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div
-            data-testid="wallet-profile-top-trader-unmatched"
-            className="rounded-lg border border-slate-800 bg-[#111720] px-3.5 py-2.5 text-xs text-slate-300"
-          >
-            {topTrader.endpointStatus === 'unsupported_token'
-              ? `Unavailable — ${topTrader.statusNote ?? 'CoinGecko top_traders does not support wrapped native tokens or stablecoins.'}`
-              : 'This wallet is not present in the top 50 traders returned by CoinGecko top_traders (average sell price, total bought USD, and total sold USD: Unavailable).'}
-          </div>
-        )}
-      </div>
-
-      {/* 5. Liquidity depth test (hypothetical, not a prediction) */}
-      <div
-        data-testid="wallet-profile-sell-estimate"
-        className="space-y-3 rounded-xl border border-slate-800 bg-[#111720] p-4"
-      >
-        <div className="space-y-1.5">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h4
-              data-testid="wallet-profile-depth-test-title"
-              className="text-xs font-semibold text-slate-100"
-            >
-              {LIQUIDITY_DEPTH_TEST_TITLE}
-            </h4>
-            <span className="font-mono text-[11px] text-slate-400">
-              Source: {sellImpact.source}
-            </span>
-          </div>
-          <p
-            data-testid="wallet-profile-depth-test-description"
-            className="text-xs leading-relaxed text-slate-300"
-          >
-            {LIQUIDITY_DEPTH_TEST_DESCRIPTION}
-          </p>
-        </div>
-
-        {sellImpact.status === 'labeled_account' ? (
-          <div
-            data-testid="wallet-profile-labeled-account"
-            className="inline-flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-950/30 px-3.5 py-2 font-mono text-xs font-semibold text-sky-200"
-          >
-            <span>Labeled account ({formatHolderWalletLabel(profile.label)})</span>
-          </div>
-        ) : sellImpact.status === 'unavailable' ? (
-          <div
-            data-testid="wallet-profile-sell-estimate-unavailable"
-            className="rounded-lg border border-slate-800 bg-[#0B0F14] px-3.5 py-2.5 font-mono text-xs text-slate-400"
-          >
-            Unavailable
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {/* Comparison against combined liquidity L across up to 20 pools */}
-            <div
-              data-testid="wallet-profile-pool-comparison"
-              className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0B0F14] p-3 text-xs text-slate-200"
-            >
-              <div className="font-medium text-emerald-300">
-                {sellImpact.holdingToLiquidityText} · {sellImpact.holdingToVolume24hText}.
-              </div>
-              <div
-                data-testid="wallet-profile-combined-liquidity-summary"
-                className="font-mono text-[11px] text-slate-300"
-              >
-                Combined liquidity L = {formatUsdNullable(sellImpact.combinedLiquidityUsd)} across{' '}
-                {sellImpact.poolsCount} pool{sellImpact.poolsCount === 1 ? '' : 's'} (token-side
-                reserve R = L/2 = {formatUsdNullable(sellImpact.tokenReserveUsd)}) · Combined 24h
-                volume = {formatUsdNullable(sellImpact.combinedVolume24hUsd)} · Top pool by 24h
-                volume: {sellImpact.topPoolName ?? 'Solana Pool'}
-                {sellImpact.topPoolDexName ? ` on ${sellImpact.topPoolDexName}` : ''} (Source:
-                CoinGecko pools)
-              </div>
-              {sellImpact.exceedsModelRangeSentence && (
-                <div
-                  data-testid="wallet-profile-exceeds-model-range-sentence"
-                  className="rounded-md border border-amber-500/40 bg-amber-950/30 px-3 py-2 font-sans text-xs font-medium text-amber-200"
-                >
-                  {sellImpact.exceedsModelRangeSentence}
-                </div>
-              )}
-            </div>
-
-            {/* Small Table for 10%, 25%, 50%, 100% */}
-            <div className="overflow-x-auto rounded-lg border border-slate-800 bg-[#0B0F14]">
-              <table
-                data-testid="wallet-profile-sell-impact-table"
-                className="w-full text-left font-mono text-xs"
-              >
-                <thead className="border-b border-slate-800 bg-[#111720] text-[11px] text-slate-400">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">Holding sold</th>
-                    <th className="px-3 py-2 font-medium">USD value sold (V)</th>
-                    <th className="px-3 py-2 font-medium">
-                      Estimated price change ((R/(R+V))² − 1)
-                    </th>
-                    <th className="px-3 py-2 font-medium">
-                      Estimated proceeds (R × V/(R+V))
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/80 text-slate-200 tabular-nums">
-                  {sellImpact.rows.map((row) => (
-                    <tr
-                      key={row.percentageSold}
-                      data-testid={`sell-impact-row-${row.percentageSold}`}
-                    >
-                      <td className="px-3 py-2 font-bold text-slate-100">
-                        {row.percentageSold}%
-                      </td>
-                      <td className="px-3 py-2">{formatUsdNullable(row.valueSoldUsd)}</td>
-                      {row.exceedsModelRange ? (
-                        <td
-                          colSpan={2}
-                          data-testid={`sell-impact-exceeds-range-${row.percentageSold}`}
-                          className="px-3 py-2 font-semibold text-amber-200"
-                        >
-                          {row.notMeaningfulText ?? EXCEEDS_MODEL_RANGE_TEXT}
-                        </td>
-                      ) : (
-                        <>
-                          <td className="px-3 py-2 font-semibold text-amber-300">
-                            {row.estimatedPriceChangeDisplay}
-                          </td>
-                          <td className="px-3 py-2 font-semibold text-emerald-300">
-                            {formatUsdNullable(row.estimatedProceedsUsd)}
-                          </td>
-                        </>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Mandatory Constant-Product Note */}
-            <p
-              data-testid="wallet-profile-sell-estimate-note"
-              className="text-xs leading-relaxed text-slate-300"
-            >
-              {sellImpact.note}
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* 6. Intent & Observed Signals */}
+      {/* Keep "Intent to sell: cannot be determined from public onchain data." always visible */}
       <div
         data-testid="wallet-profile-intent-section"
-        className="space-y-2.5 rounded-xl border border-slate-800 bg-[#111720] p-4"
+        className="rounded-lg bg-[#111720] px-3.5 py-2.5"
       >
         <p
           data-testid="wallet-profile-intent-line"
@@ -1373,53 +1554,266 @@ function WalletProfilePanel({
         >
           {profile.intentLine}
         </p>
-
-        <div className="space-y-1.5">
-          <div className="text-xs font-semibold text-slate-200">Observed signals:</div>
-          <ul
-            data-testid="wallet-profile-observed-signals"
-            className="list-inside list-disc space-y-1 font-mono text-xs text-slate-300"
-          >
-            <li data-testid="observed-signal-sells-vs-buys">
-              {observedSignals.sellsVsBuysText}
-            </li>
-            <li data-testid="observed-signal-realized-pnl">
-              {observedSignals.realizedPnlText}
-            </li>
-            <li data-testid="observed-signal-unrealized-pnl">
-              {observedSignals.unrealizedPnlText}
-            </li>
-          </ul>
-        </div>
       </div>
 
-      {/* 7. Concise Attribution Line Under the Wallet Profile */}
-      <p
-        data-testid="wallet-profile-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
-      >
-        <a
-          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="wallet-profile-coingecko-api-link"
-          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
-        >
-          Powered by CoinGecko API
-        </a>
-        <span className="mx-1.5 text-slate-500" aria-hidden="true">
-          ·
-        </span>
-        <a
-          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="wallet-profile-geckoterminal-link"
-          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
-        >
-          On-chain data provided by GeckoTerminal
-        </a>
-      </p>
+      {/* Collapsible Accordions: 1. Top traders match, 2. Liquidity depth table, 3. Observed signals */}
+      <div className="divide-y divide-slate-800/80 rounded-xl bg-[#111720]">
+        {/* Accordion 1: Top traders match */}
+        <div>
+          <button
+            type="button"
+            data-testid="wallet-profile-accordion-top-traders"
+            aria-expanded={topTradersOpen}
+            onClick={() => setTopTradersOpen((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-200 transition-colors hover:text-emerald-300"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Top traders match</span>
+              <span className="font-mono text-[11px] font-normal text-slate-400">
+                ({topTrader.matched ? 'Matched in top 50 traders' : 'Not in top 50 traders'} · Source:{' '}
+                {topTrader.source})
+              </span>
+            </div>
+            {topTradersOpen ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {topTradersOpen && (
+            <div className="px-3.5 pb-3 pt-1">
+              {topTrader.matched ? (
+                <div
+                  data-testid="wallet-profile-top-trader-matched"
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
+                >
+                  <div className="rounded-lg bg-[#0B0F14] p-2.5">
+                    <div className="text-xs text-slate-400">Average sell price (USD)</div>
+                    <div
+                      data-testid="wallet-profile-avg-sell-price"
+                      className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums"
+                    >
+                      {formatPriceUsdNullable(topTrader.averageSellPriceUsd)}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      Source: CoinGecko top_traders (average_sell_price_usd)
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#0B0F14] p-2.5">
+                    <div className="text-xs text-slate-400">Total bought (USD)</div>
+                    <div
+                      data-testid="wallet-profile-total-bought-usd"
+                      className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums"
+                    >
+                      {formatUsdNullable(topTrader.totalBuyUsd)}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      Source: CoinGecko top_traders (total_buy_usd)
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg bg-[#0B0F14] p-2.5">
+                    <div className="text-xs text-slate-400">Total sold (USD)</div>
+                    <div
+                      data-testid="wallet-profile-total-sold-usd"
+                      className="mt-0.5 font-mono text-sm font-bold text-slate-100 tabular-nums"
+                    >
+                      {formatUsdNullable(topTrader.totalSellUsd)}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      Source: CoinGecko top_traders (total_sell_usd)
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  data-testid="wallet-profile-top-trader-unmatched"
+                  className="rounded-lg bg-[#0B0F14] px-3 py-2 text-xs text-slate-300"
+                >
+                  {topTrader.endpointStatus === 'unsupported_token'
+                    ? `Unavailable — ${topTrader.statusNote ?? 'CoinGecko top_traders does not support wrapped native tokens or stablecoins.'}`
+                    : 'This wallet is not present in the top 50 traders returned by CoinGecko top_traders (average sell price, total bought USD, and total sold USD: Unavailable).'}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Accordion 2: Liquidity depth table */}
+        <div data-testid="wallet-profile-sell-estimate">
+          <button
+            type="button"
+            data-testid="wallet-profile-accordion-depth-table"
+            aria-expanded={depthTableOpen}
+            onClick={() => setDepthTableOpen((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-200 transition-colors hover:text-emerald-300"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Liquidity depth table</span>
+              <span
+                data-testid="wallet-profile-depth-test-title"
+                className="font-mono text-[11px] font-normal text-slate-400"
+              >
+                ({LIQUIDITY_DEPTH_TEST_TITLE} · Source: {sellImpact.source})
+              </span>
+            </div>
+            {depthTableOpen ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {depthTableOpen && (
+            <div className="space-y-2.5 px-3.5 pb-3 pt-1">
+              <p
+                data-testid="wallet-profile-depth-test-description"
+                className="text-xs leading-relaxed text-slate-300"
+              >
+                {LIQUIDITY_DEPTH_TEST_DESCRIPTION}
+              </p>
+
+              {sellImpact.status === 'labeled_account' ? (
+                <div className="rounded-lg bg-sky-950/30 px-3 py-2 font-mono text-xs font-semibold text-sky-200">
+                  Labeled account ({formatHolderWalletLabel(profile.label)})
+                </div>
+              ) : sellImpact.status === 'unavailable' ? (
+                <div className="rounded-lg bg-[#0B0F14] px-3 py-2 font-mono text-xs text-slate-400">
+                  Unavailable
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div
+                    data-testid="wallet-profile-pool-comparison"
+                    className="space-y-1.5 rounded-lg bg-[#0B0F14] p-2.5 text-xs text-slate-200"
+                  >
+                    <div className="font-medium text-emerald-300">
+                      {sellImpact.holdingToLiquidityText} · {sellImpact.holdingToVolume24hText}.
+                    </div>
+                    <div
+                      data-testid="wallet-profile-combined-liquidity-summary"
+                      className="font-mono text-[11px] text-slate-300"
+                    >
+                      Combined liquidity L = {formatUsdNullable(sellImpact.combinedLiquidityUsd)} across{' '}
+                      {sellImpact.poolsCount} pool{sellImpact.poolsCount === 1 ? '' : 's'} (token-side
+                      reserve R = L/2 = {formatUsdNullable(sellImpact.tokenReserveUsd)}) · Combined 24h
+                      volume = {formatUsdNullable(sellImpact.combinedVolume24hUsd)} · Top pool by 24h
+                      volume: {sellImpact.topPoolName ?? 'Solana Pool'}
+                      {sellImpact.topPoolDexName ? ` on ${sellImpact.topPoolDexName}` : ''} (Source:
+                      CoinGecko pools)
+                    </div>
+                    {sellImpact.exceedsModelRangeSentence && (
+                      <div
+                        data-testid="wallet-profile-exceeds-model-range-sentence"
+                        className="rounded-md bg-amber-950/35 px-3 py-2 font-sans text-xs font-medium text-amber-200"
+                      >
+                        {sellImpact.exceedsModelRangeSentence}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg bg-[#0B0F14]">
+                    <table
+                      data-testid="wallet-profile-sell-impact-table"
+                      className="w-full text-left font-mono text-xs"
+                    >
+                      <thead className="border-b border-slate-800 text-[11px] text-slate-400">
+                        <tr>
+                          <th className="px-3 py-2 font-medium">Holding sold</th>
+                          <th className="px-3 py-2 font-medium">USD value sold (V)</th>
+                          <th className="px-3 py-2 font-medium">
+                            Estimated price change ((R/(R+V))² − 1)
+                          </th>
+                          <th className="px-3 py-2 font-medium">
+                            Estimated proceeds (R × V/(R+V))
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/80 text-slate-200 tabular-nums">
+                        {sellImpact.rows.map((row) => (
+                          <tr
+                            key={row.percentageSold}
+                            data-testid={`sell-impact-row-${row.percentageSold}`}
+                          >
+                            <td className="px-3 py-2 font-bold text-slate-100">
+                              {row.percentageSold}%
+                            </td>
+                            <td className="px-3 py-2">{formatUsdNullable(row.valueSoldUsd)}</td>
+                            {row.exceedsModelRange ? (
+                              <td
+                                colSpan={2}
+                                data-testid={`sell-impact-exceeds-range-${row.percentageSold}`}
+                                className="px-3 py-2 font-semibold text-amber-200"
+                              >
+                                {row.notMeaningfulText ?? EXCEEDS_MODEL_RANGE_TEXT}
+                              </td>
+                            ) : (
+                              <>
+                                <td className="px-3 py-2 font-semibold text-amber-300">
+                                  {row.estimatedPriceChangeDisplay}
+                                </td>
+                                <td className="px-3 py-2 font-semibold text-emerald-300">
+                                  {formatUsdNullable(row.estimatedProceedsUsd)}
+                                </td>
+                              </>
+                            )}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <p
+                    data-testid="wallet-profile-sell-estimate-note"
+                    className="text-xs leading-relaxed text-slate-300"
+                  >
+                    {sellImpact.note}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Accordion 3: Observed signals */}
+        <div>
+          <button
+            type="button"
+            data-testid="wallet-profile-accordion-observed-signals"
+            aria-expanded={observedSignalsOpen}
+            onClick={() => setObservedSignalsOpen((prev) => !prev)}
+            className="flex min-h-[44px] w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs font-semibold text-slate-200 transition-colors hover:text-emerald-300"
+          >
+            <span>Observed signals</span>
+            {observedSignalsOpen ? (
+              <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+            )}
+          </button>
+
+          {observedSignalsOpen && (
+            <div className="px-3.5 pb-3 pt-1">
+              <ul
+                data-testid="wallet-profile-observed-signals"
+                className="list-inside list-disc space-y-1 rounded-lg bg-[#0B0F14] px-3 py-2 font-mono text-xs text-slate-300"
+              >
+                <li data-testid="observed-signal-sells-vs-buys">
+                  {observedSignals.sellsVsBuysText}
+                </li>
+                <li data-testid="observed-signal-realized-pnl">
+                  {observedSignals.realizedPnlText}
+                </li>
+                <li data-testid="observed-signal-unrealized-pnl">
+                  {observedSignals.unrealizedPnlText}
+                </li>
+              </ul>
+            </div>
+          )}
+        </div>
+      </div>
     </section>
   );
 }

@@ -4,6 +4,8 @@ import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Database,
   History,
@@ -164,6 +166,7 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
   const [timeframe, setTimeframe] = useState<OhlcvTimeframe>('day');
   const [historyState, setHistoryState] = useState<HistoryFetchState>({ status: 'loading' });
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
+  const [allPoolsOpen, setAllPoolsOpen] = useState<boolean>(false);
 
   // Sync selected pool when token overview changes
   const activePoolAddress =
@@ -321,7 +324,7 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
                 data-testid="pool-select"
                 value={activePoolAddress}
                 onChange={(e) => handlePoolChange(e.target.value)}
-                className="min-h-[42px] w-full max-w-xl rounded-lg border border-slate-700 bg-[#0B0F14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+                className="min-h-[44px] w-full max-w-xl rounded-lg border border-slate-700 bg-[#0B0F14] px-3 py-2 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
               >
                 {overview.pools.map((pool) => (
                   <option key={pool.poolAddress} value={pool.poolAddress}>
@@ -345,7 +348,7 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
                   data-testid="timeframe-day-btn"
                   aria-pressed={timeframe === 'day'}
                   onClick={() => handleTimeframeChange('day')}
-                  className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     timeframe === 'day'
                       ? 'bg-slate-800 text-slate-50'
                       : 'text-slate-400 hover:text-slate-200'
@@ -358,7 +361,7 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
                   data-testid="timeframe-hour-btn"
                   aria-pressed={timeframe === 'hour'}
                   onClick={() => handleTimeframeChange('hour')}
-                  className={`min-h-[34px] rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[44px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     timeframe === 'hour'
                       ? 'bg-slate-800 text-slate-50'
                       : 'text-slate-400 hover:text-slate-200'
@@ -535,100 +538,119 @@ export function TimeMachineTab({ overview }: TimeMachineTabProps) {
         </div>
       </section>
 
-      {/* All Discovered Pools Table (Shared Server Layer Data) */}
+      {/* All Discovered Pools Table: collapsed by default with visible count and chevron */}
       <section
         aria-label="All discovered pools for this token"
         data-testid="all-pools-section"
-        className="rounded-xl border border-slate-800 bg-[#111720] p-5 sm:p-6"
+        className="rounded-xl border border-slate-800 bg-[#111720]"
       >
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-base font-semibold text-slate-100">
-              <Database className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-              <span>All discovered Solana pools ({overview.pools.length})</span>
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
+        <button
+          type="button"
+          data-testid="all-pools-toggle"
+          aria-expanded={allPoolsOpen}
+          onClick={() => setAllPoolsOpen((prev) => !prev)}
+          className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:text-emerald-300"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Database className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="text-sm font-semibold text-slate-100">
+              All discovered pools ({overview.pools.length})
+            </span>
+            {earliestPool && (
+              <span className="font-mono text-xs text-amber-300 tabular-nums">
+                · Earliest top-20 pool: {earliestPool.poolName} ({earliestPool.poolCreatedAt.slice(0, 10)})
+              </span>
+            )}
+          </div>
+          {allPoolsOpen ? (
+            <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+          )}
+        </button>
+
+        {allPoolsOpen && (
+          <div
+            data-testid="all-pools-expanded-content"
+            className="border-t border-slate-800/80 px-4 py-3.5"
+          >
+            <p className="mb-3 text-xs text-slate-400">
               Returned by GET /api/token/{overview.address.slice(0, 6)}.../overview. Click any row to
               load its OHLCV history in the Time Machine above.
             </p>
-          </div>
-          {earliestPool && (
-            <span className="font-mono text-xs text-amber-300 tabular-nums">
-              Earliest pool among top 20 by volume: {earliestPool.poolName} ({earliestPool.poolCreatedAt.slice(0, 10)})
-            </span>
-          )}
-        </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-800 font-medium text-slate-400">
-                <th className="py-2.5 pr-3">Pool &amp; address</th>
-                <th className="py-2.5 pr-3">DEX</th>
-                <th className="py-2.5 pr-3">Created at (UTC)</th>
-                <th className="py-2.5 pr-3 text-right">Liquidity (USD)</th>
-                <th className="py-2.5 pl-3 text-right">24h volume (USD)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {overview.pools.map((pool) => {
-                const isSelected = pool.poolAddress === activePoolAddress;
-                const isEarliest =
-                  earliestPool && pool.poolAddress === earliestPool.poolAddress;
-
-                return (
-                  <tr
-                    key={pool.poolAddress}
-                    onClick={() => handlePoolChange(pool.poolAddress)}
-                    className={`cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-emerald-950/30 text-slate-100'
-                        : 'text-slate-300 hover:bg-slate-900/60'
-                    }`}
-                  >
-                    <td className="py-3 pr-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-slate-100">{pool.poolName}</span>
-                        {isEarliest && (
-                          <span className="font-mono text-[11px] font-medium text-amber-300">
-                            · Earliest pool among top 20 by volume
-                          </span>
-                        )}
-                        {isSelected && (
-                          <span className="font-mono text-[11px] font-medium text-emerald-300">
-                            · Active in chart
-                          </span>
-                        )}
-                      </div>
-                      <div className="font-mono text-[11px] text-slate-400">
-                        {pool.poolAddress}
-                      </div>
-                    </td>
-                    <td className="py-3 pr-3 font-mono text-slate-200">{pool.dexName}</td>
-                    <td className="py-3 pr-3 font-mono text-slate-300 tabular-nums">
-                      {pool.poolCreatedAt
-                        ? formatDateReadable(pool.poolCreatedAt, false)
-                        : 'Unavailable'}
-                    </td>
-                    <td className="py-3 pr-3 text-right font-mono font-medium text-slate-100 tabular-nums">
-                      {formatPoolLiquidity(pool.liquidityUsd)}
-                    </td>
-                    <td className="py-3 pl-3 text-right font-mono font-medium text-slate-100 tabular-nums">
-                      {pool.volume24hUsd !== null
-                        ? formatUsdCompact(pool.volume24hUsd)
-                        : 'Unavailable'}
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 font-medium text-slate-400">
+                    <th className="py-2 pr-3">Pool &amp; address</th>
+                    <th className="py-2 pr-3">DEX</th>
+                    <th className="py-2 pr-3">Created at (UTC)</th>
+                    <th className="py-2 pr-3 text-right">Liquidity (USD)</th>
+                    <th className="py-2 pl-3 text-right">24h volume (USD)</th>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {overview.pools.map((pool) => {
+                    const isSelected = pool.poolAddress === activePoolAddress;
+                    const isEarliest =
+                      earliestPool && pool.poolAddress === earliestPool.poolAddress;
+
+                    return (
+                      <tr
+                        key={pool.poolAddress}
+                        onClick={() => handlePoolChange(pool.poolAddress)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-emerald-950/30 text-slate-100'
+                            : 'text-slate-300 hover:bg-slate-900/60'
+                        }`}
+                      >
+                        <td className="py-2.5 pr-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-100">{pool.poolName}</span>
+                            {isEarliest && (
+                              <span className="font-mono text-[11px] font-medium text-amber-300">
+                                · Earliest pool among top 20 by volume
+                              </span>
+                            )}
+                            {isSelected && (
+                              <span className="font-mono text-[11px] font-medium text-emerald-300">
+                                · Active in chart
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-400">
+                            {pool.poolAddress}
+                          </div>
+                        </td>
+                        <td className="py-2.5 pr-3 font-mono text-slate-200">{pool.dexName}</td>
+                        <td className="py-2.5 pr-3 font-mono text-slate-300 tabular-nums">
+                          {pool.poolCreatedAt
+                            ? formatDateReadable(pool.poolCreatedAt, false)
+                            : 'Unavailable'}
+                        </td>
+                        <td className="py-2.5 pr-3 text-right font-mono font-medium text-slate-100 tabular-nums">
+                          {formatPoolLiquidity(pool.liquidityUsd)}
+                        </td>
+                        <td className="py-2.5 pl-3 text-right font-mono font-medium text-slate-100 tabular-nums">
+                          {pool.volume24hUsd !== null
+                            ? formatUsdCompact(pool.volume24hUsd)
+                            : 'Unavailable'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       <p
         data-testid="tab-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-3.5 py-2 text-xs text-slate-300"
       >
         <a
           href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
@@ -776,7 +798,7 @@ function PriceVolumeChart({
             onClick={() =>
               setLogScaleOverride({ key: seriesKey, value: !isLogScale })
             }
-            className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-xs font-medium transition-colors ${
+            className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-medium transition-colors ${
               isLogScale
                 ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200'
                 : 'border-slate-700 bg-[#111720] text-slate-300 hover:border-slate-600 hover:text-slate-100'

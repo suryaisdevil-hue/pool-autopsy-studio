@@ -1398,3 +1398,37 @@ export function computeRiskAnalysis(inputs: RawAnalysisInputs): RiskAnalysisPayl
     endpointsQueried: inputs.endpointsQueried ?? [],
   };
 }
+
+export function formatVerdictRaisedOneLine(
+  verdictFloorReason: string | null | undefined,
+): string | null {
+  if (!verdictFloorReason || !verdictFloorReason.trim()) return null;
+  const cleaned = verdictFloorReason.trim().replace(/\.$/, '');
+  const lower = cleaned.toLowerCase();
+  const becauseColonIdx = lower.indexOf('because:');
+  const becauseWordIdx = lower.indexOf('because ');
+  const triggersRaw =
+    becauseColonIdx >= 0
+      ? cleaned.slice(becauseColonIdx + 'because:'.length).trim()
+      : becauseWordIdx >= 0
+        ? cleaned.slice(becauseWordIdx + 'because '.length).trim()
+        : cleaned;
+
+  // Extract the first primary trigger before any subsequent trigger separated by ", Top pool" or ", Oldest pool"
+  let primary = triggersRaw
+    .split(/,\s*(?=Top pool liquidity|Oldest pool age|Recent price swing)/i)[0]
+    ?.trim() || triggersRaw;
+
+  // If the primary trigger is Recent price swing with long timestamped candle details inside parentheses,
+  // keep the signal name and leading percentage headline so it fits cleanly on one line while the
+  // "Details" toggle reveals the full timestamped reason text.
+  const priceSwingMatch = primary.match(
+    /^(Recent price swing)\s*\(([+-]?\d+(?:\.\d+)?%\s+[^:)]+)/i,
+  );
+  if (priceSwingMatch) {
+    primary = `${priceSwingMatch[1]} (${priceSwingMatch[2].trim()})`;
+  }
+
+  return `Verdict raised because: ${primary}`;
+}
+

@@ -5,6 +5,8 @@ import {
   AlertCircle,
   ArrowRightLeft,
   Calendar,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Eye,
   EyeOff,
@@ -120,6 +122,7 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(0);
   const [hiddenPools, setHiddenPools] = useState<Record<string, boolean>>({});
   const [showAllEvents, setShowAllEvents] = useState<boolean>(false);
+  const [allEventsSectionOpen, setAllEventsSectionOpen] = useState<boolean>(false);
 
   useEffect(() => {
     let active = true;
@@ -132,6 +135,7 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
           setSelectedDayIndex(outcome.lastDayIdx);
           setHiddenPools({});
           setShowAllEvents(false);
+          setAllEventsSectionOpen(false);
         }
       },
     );
@@ -268,7 +272,7 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
                   data-testid={`migration-legend-item-${idx}`}
                   aria-pressed={!isHidden}
                   onClick={() => togglePoolVisibility(pool.poolAddress)}
-                  className={`inline-flex min-h-[38px] flex-col items-start justify-center gap-0.5 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
+                  className={`inline-flex min-h-[44px] flex-col items-start justify-center gap-0.5 rounded-lg border px-3 py-1.5 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
                     isHidden
                       ? 'border-slate-800 bg-[#0B0F14]/50 text-slate-500 opacity-60'
                       : 'border-slate-700/90 bg-[#0B0F14] text-slate-100 hover:border-slate-600'
@@ -502,38 +506,11 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
         </div>
       </section>
 
-      <p
-        data-testid="tab-coingecko-attribution"
-        className="rounded-lg border border-slate-800/90 bg-[#111720] px-4 py-2.5 text-xs text-slate-300"
-      >
-        <a
-          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="tab-coingecko-api-link"
-          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
-        >
-          Powered by CoinGecko API
-        </a>
-        <span className="mx-1.5 text-slate-500" aria-hidden="true">
-          ·
-        </span>
-        <a
-          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="tab-geckoterminal-link"
-          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
-        >
-          On-chain data provided by GeckoTerminal
-        </a>
-      </p>
-
       {/* Key Moments Card (Up to 5 events in date order, always including every sustained leadership change) */}
       <section
         aria-label="Key moments"
         data-testid="migration-key-moments-card"
-        className="rounded-xl border border-slate-800 bg-[#111720] p-5 sm:p-6"
+        className="rounded-xl border border-slate-800 bg-[#111720] p-4 sm:p-5"
       >
         <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
           <div>
@@ -630,104 +607,155 @@ export function MigrationMapTab({ overview }: MigrationMapTabProps) {
         )}
       </section>
 
-      {/* Plain-English Full Timeline Event List ("All events") */}
+      {/* Plain-English Full Timeline Event List ("All events (N)") collapsed by default */}
       <section
         aria-label="All events"
         data-testid="migration-events-list"
-        className="rounded-xl border border-slate-800 bg-[#111720] p-5 sm:p-6"
+        className="rounded-xl border border-slate-800 bg-[#111720]"
       >
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">
+        <button
+          type="button"
+          data-testid="migration-all-events-toggle"
+          aria-expanded={allEventsSectionOpen}
+          onClick={() => setAllEventsSectionOpen((prev) => !prev)}
+          className="flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:text-emerald-300"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-100">
               All events ({events.length})
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Computed deterministically by server rules from daily pool OHLCV volume series. Click
-              any event to jump to that date on the chart.
-            </p>
+            </span>
+            <span className="font-mono text-xs text-slate-400">
+              · New pools, leader changes &amp; volume dry-up events
+            </span>
           </div>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-400">
-            <span className="text-emerald-300">New pool</span>
-            <span>·</span>
-            <span className="text-sky-300">Leader change</span>
-            <span>·</span>
-            <span className="text-amber-300">Volume dried up (&lt;10% of 7d peak, ≥$5K peak)</span>
-          </div>
-        </div>
+          {allEventsSectionOpen ? (
+            <ChevronUp className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-4 w-4 text-slate-400 shrink-0" aria-hidden="true" />
+          )}
+        </button>
 
-        {events.length === 0 ? (
-          <p className="text-xs text-slate-400">
-            No leadership changes or volume dry-up events occurred during this OHLCV window.
-          </p>
-        ) : (
-          <div className="space-y-4">
-            <ul className="divide-y divide-slate-800/80">
-              {visibleEvents.map((ev) => {
-                const color = colorByPool.get(ev.poolAddress) ?? '#10B981';
-                const isSelectedDate = selectedDay.date === ev.date;
+        {allEventsSectionOpen && (
+          <div
+            data-testid="migration-all-events-expanded"
+            className="border-t border-slate-800/80 px-4 py-3.5"
+          >
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <p className="text-xs text-slate-400">
+                Computed deterministically by server rules from daily pool OHLCV volume series. Click
+                any event to jump to that date on the chart.
+              </p>
+              <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-slate-400">
+                <span className="text-emerald-300">New pool</span>
+                <span>·</span>
+                <span className="text-sky-300">Leader change</span>
+                <span>·</span>
+                <span className="text-amber-300">Volume dried up (&lt;10% of 7d peak, ≥$5K peak)</span>
+              </div>
+            </div>
 
-                return (
-                  <li key={ev.id} className="py-3 first:pt-0 last:pb-0">
+            {events.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No leadership changes or volume dry-up events occurred during this OHLCV window.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                <ul className="divide-y divide-slate-800/80">
+                  {visibleEvents.map((ev) => {
+                    const color = colorByPool.get(ev.poolAddress) ?? '#10B981';
+                    const isSelectedDate = selectedDay.date === ev.date;
+
+                    return (
+                      <li key={ev.id} className="py-2.5 first:pt-0 last:pb-0">
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToDate(ev.date)}
+                          className={`flex min-h-[44px] w-full items-start justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            isSelectedDate
+                              ? 'bg-emerald-950/30 text-slate-100'
+                              : 'hover:bg-slate-900/60'
+                          }`}
+                        >
+                          <div className="flex items-start gap-2.5">
+                            <EventIcon type={ev.type} />
+                            <div className="space-y-0.5">
+                              <p className="text-xs font-medium leading-relaxed text-slate-100 sm:text-sm">
+                                {ev.description}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
+                                <span
+                                  className="inline-block h-2 w-2 rounded-sm"
+                                  style={{ backgroundColor: color }}
+                                  aria-hidden="true"
+                                />
+                                <span>{ev.poolName}</span>
+                                <span>·</span>
+                                <span>{ev.dexName}</span>
+                                <span>·</span>
+                                <span>{formatEventTypeLabel(ev.type)}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 font-mono text-xs text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
+                            <Calendar className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                            <span>{ev.date}</span>
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                {hasMoreEventsThanDefault && (
+                  <div className="flex items-center justify-between border-t border-slate-800/80 pt-3">
+                    <span className="text-xs text-slate-400">
+                      {showAllEvents
+                        ? `Showing all ${events.length} events`
+                        : `Showing the ${visibleEvents.length} most recent events of ${events.length}`}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => handleJumpToDate(ev.date)}
-                      className={`flex w-full items-start justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                        isSelectedDate
-                          ? 'bg-emerald-950/30 text-slate-100'
-                          : 'hover:bg-slate-900/60'
-                      }`}
+                      data-testid="migration-show-all-events-btn"
+                      onClick={() => setShowAllEvents((prev) => !prev)}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-[#0B0F14] px-3.5 py-2 text-xs font-medium text-emerald-300 transition-colors hover:text-emerald-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 whitespace-nowrap shrink-0"
                     >
-                      <div className="flex items-start gap-3">
-                        <EventIcon type={ev.type} />
-                        <div className="space-y-0.5">
-                          <p className="text-xs font-medium leading-relaxed text-slate-100 sm:text-sm">
-                            {ev.description}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-400">
-                            <span
-                              className="inline-block h-2 w-2 rounded-sm"
-                              style={{ backgroundColor: color }}
-                              aria-hidden="true"
-                            />
-                            <span>{ev.poolName}</span>
-                            <span>·</span>
-                            <span>{ev.dexName}</span>
-                            <span>·</span>
-                            <span>{formatEventTypeLabel(ev.type)}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 font-mono text-xs text-slate-400 whitespace-nowrap shrink-0 tabular-nums">
-                        <Calendar className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                        <span>{ev.date}</span>
-                      </div>
+                      {showAllEvents ? 'Show 12 most recent events' : 'Show all events'}
                     </button>
-                  </li>
-                );
-              })}
-            </ul>
-
-            {hasMoreEventsThanDefault && (
-              <div className="flex items-center justify-between border-t border-slate-800/80 pt-3">
-                <span className="text-xs text-slate-400">
-                  {showAllEvents
-                    ? `Showing all ${events.length} events`
-                    : `Showing the ${visibleEvents.length} most recent events of ${events.length}`}
-                </span>
-                <button
-                  type="button"
-                  data-testid="migration-show-all-events-btn"
-                  onClick={() => setShowAllEvents((prev) => !prev)}
-                  className="inline-flex min-h-[34px] items-center justify-center rounded-lg border border-slate-700 bg-[#0B0F14] px-3.5 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:border-emerald-400 hover:text-emerald-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 whitespace-nowrap shrink-0"
-                >
-                  {showAllEvents ? 'Show 12 most recent events' : 'Show all events'}
-                </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
       </section>
+
+      <p
+        data-testid="tab-coingecko-attribution"
+        className="rounded-lg border border-slate-800/90 bg-[#111720] px-3.5 py-2 text-xs text-slate-300"
+      >
+        <a
+          href="https://www.coingecko.com/en/api/?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-coingecko-api-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          Powered by CoinGecko API
+        </a>
+        <span className="mx-1.5 text-slate-500" aria-hidden="true">
+          ·
+        </span>
+        <a
+          href="https://www.geckoterminal.com?utm_source=pool-autopsy-studio&utm_medium=referral"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="tab-geckoterminal-link"
+          className="font-medium text-emerald-300 underline decoration-emerald-500/40 underline-offset-2 transition-colors hover:text-emerald-200"
+        >
+          On-chain data provided by GeckoTerminal
+        </a>
+      </p>
     </div>
   );
 }

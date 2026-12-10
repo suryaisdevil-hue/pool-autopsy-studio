@@ -9,14 +9,19 @@ import {
   EXCEEDS_MODEL_RANGE_TEXT,
   extractTopPoolSummary,
   fetchTokenHolders,
+  fetchTokenHoldersChart,
   formatDepthTestPriceChangePct,
   formatHolderWalletLabel,
   formatPnlHoldersCountDiagnostic,
   formatPnlRejectedDiagnostic,
+  HOLDERS_CHART_CACHE_TTL_MS,
+  HOLDERS_HISTORY_UNAVAILABLE_TEXT,
   isWrappedNativeOrStablecoinToken,
   LIQUIDITY_DEPTH_TEST_DESCRIPTION,
   LIQUIDITY_DEPTH_TEST_TITLE,
   normalizeCoinGeckoHolderLabel,
+  normalizeHoldersChartDays,
+  parseHoldersChartPayload,
   PNL_NO_VALUE_FOR_WALLET_TEXT,
   SELL_ESTIMATE_NOTE_TEXT,
   shortenSolanaAddress,
@@ -774,4 +779,94 @@ test('computeHoldersAnalytics and fetchTokenHolders populate Wallet Profile with
     );
   }
 });
+
+test('parseHoldersChartPayload and fetchTokenHoldersChart support 7, 30 and max days, cache for 5 minutes, and return "Holder history unavailable" when unavailable', async () => {
+  clearCoinGeckoCache();
+  const tokenAddr = 'DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263';
+
+  assert.equal(HOLDERS_CHART_CACHE_TTL_MS, 300_000);
+  assert.equal(normalizeHoldersChartDays('7'), '7');
+  assert.equal(normalizeHoldersChartDays('30'), '30');
+  assert.equal(normalizeHoldersChartDays('max'), 'max');
+  assert.equal(normalizeHoldersChartDays('invalid'), '30');
+
+  // Parse tuple list from CoinGecko holders_chart
+  const parsedChart = parseHoldersChartPayload(
+    tokenAddr,
+    '7',
+    {
+      data: {
+        id: 'bonk_holders_chart',
+        type: 'token_holders_chart',
+        attributes: {
+          token_holders_list: [
+            ['2026-12-01T00:00:00.000Z', '740000'],
+            ['2026-12-04T00:00:00.000Z', '745500'],
+            ['2026-12-07T00:00:00.000Z', '754800'],
+          ],
+        },
+      },
+    },
+    NOW,
+  );
+
+  assert.equal(parsedChart.status, 'ok');
+  assert.equal(parsedChart.days, '7');
+  assert.equal(parsedChart.source, 'CoinGecko holders_chart (days=7)');
+  assert.equal(parsedChart.points.length, 3);
+  assert.equal(parsedChart.earliestHolders, 740000);
+  assert.equal(parsedChart.latestHolders, 754800);
+  assert.equal(parsedChart.minHolders, 740000);
+  assert.equal(parsedChart.maxHolders, 754800);
+  assert.equal(parsedChart.netChangeHolders, 14800);
+  assert.equal(parsedChart.netChangePct, 2);
+
+  // Unavailable fallback when payload is null or empty
+  const unavailableChart = parseHoldersChartPayload(tokenAddr, 'max', null, NOW);
+  assert.equal(unavailableChart.status, 'unavailable');
+  assert.equal(unavailableChart.message, HOLDERS_HISTORY_UNAVAILABLE_TEXT);
+  assert.equal(unavailableChart.message, 'Holder history unavailable');
+
+  // Verify fetchTokenHoldersChart 5-minute cache and query param forwarding
+  let callCount = 0;
+  const mockChartFetch: typeof fetch = async (input) => {
+    callCount += 1;
+    const url = String(input);
+    assert.ok(url.includes(`/onchain/networks/solana/tokens/${tokenAddr}/holders_chart?days=30`));
+    return new Response(
+      JSON.stringify({
+        data: {
+          attributes: {
+            token_holders_list: [
+              [1764547200, 700000],
+              [1765152000, 714000],
+            ],
+          },
+        },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const res1 = await fetchTokenHoldersChart(tokenAddr, '30', {
+    env: { COINGECKO_API_KEY: 'test_pro_key' },
+    fetchOptions: { fetchImpl: mockChartFetch },
+    now: NOW,
+  });
+  const res2 = await fetchTokenHoldersChart(tokenAddr, '30', {
+    env: { COINGECKO_API_KEY: 'test_pro_key' },
+    fetchOptions: { fetchImpl: mockChartFetch },
+    now: NOW,
+  });
+
+  assert.equal(res1.ok, true);
+  assert.equal(res2.ok, true);
+  assert.equal(callCount, 1); // Second call served from 5-minute server cache
+  if (res1.ok) {
+    assert.equal(res1.data.status, 'ok');
+    assert.equal(res1.data.points.length, 2);
+    assert.equal(res1.data.netChangeHolders, 14000);
+  }
+});
+
 

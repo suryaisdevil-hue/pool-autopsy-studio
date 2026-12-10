@@ -1,5 +1,7 @@
 import {
   CACHE_TTL_MS,
+  OHLCV_HISTORY_CACHE_TTL_MS,
+  buildTokenHoldersChartUrl,
   buildTokenInfoUrl,
   buildTokenPoolsWithDexUrl,
   buildTopHoldersUrl,
@@ -8,6 +10,7 @@ import {
   isValidSolanaAddress,
   readCoinGeckoApiKey,
   type CoinGeckoFetchOptions,
+  type CoinGeckoHoldersChartDays,
 } from './coingecko.ts';
 import { isNonEoaHolderLabel, selectPrimaryPool } from './scoring.ts';
 
@@ -1468,6 +1471,278 @@ export async function fetchTokenHolders(
       pnlRequestHttpStatus,
       topTradersError: tradersRes.ok ? null : tradersRes.error,
     },
+  );
+
+  return {
+    ok: true,
+    status: 200,
+    data: payload,
+  };
+}
+
+export const HOLDERS_CHART_DAYS_OPTIONS = ['7', '30', 'max'] as const;
+
+export type HoldersChartDays = CoinGeckoHoldersChartDays;
+
+export const HOLDERS_HISTORY_UNAVAILABLE_TEXT = 'Holder history unavailable';
+
+export const HOLDERS_CHART_SOURCE_LABEL = 'CoinGecko holders_chart';
+
+export const HOLDERS_CHART_CACHE_TTL_MS = OHLCV_HISTORY_CACHE_TTL_MS; // 5 minutes (300,000 ms)
+
+export interface HoldersChartPoint {
+  timestampMs: number;
+  isoDate: string;
+  holdersCount: number;
+}
+
+export interface TokenHoldersChartPayload {
+  status: 'ok' | 'unavailable';
+  address: string;
+  days: HoldersChartDays;
+  points: HoldersChartPoint[];
+  minHolders: number | null;
+  maxHolders: number | null;
+  earliestHolders: number | null;
+  latestHolders: number | null;
+  netChangeHolders: number | null;
+  netChangePct: number | null;
+  source: string;
+  message: string | null;
+  fetchedAt: string;
+}
+
+export type TokenHoldersChartOutcome =
+  | {
+      ok: true;
+      status: 200;
+      data: TokenHoldersChartPayload;
+    }
+  | {
+      ok: false;
+      status: number;
+      error: string;
+    };
+
+export function normalizeHoldersChartDays(rawDays: unknown): HoldersChartDays {
+  if (typeof rawDays === 'string') {
+    const trimmed = rawDays.trim().toLowerCase();
+    if (trimmed === '7' || trimmed === '30' || trimmed === 'max') {
+      return trimmed;
+    }
+  } else if (typeof rawDays === 'number') {
+    if (rawDays === 7) return '7';
+    if (rawDays === 30) return '30';
+  }
+  return '30';
+}
+
+function parseHolderChartTimestampMs(rawTime: unknown): number | null {
+  if (typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime > 0) {
+    return rawTime < 1_000_000_000_000 ? Math.round(rawTime * 1000) : Math.round(rawTime);
+  }
+  if (typeof rawTime === 'string') {
+    const trimmed = rawTime.trim();
+    if (!trimmed) return null;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      if (Number.isFinite(numeric) && numeric > 0) {
+        return numeric < 1_000_000_000_000 ? Math.round(numeric * 1000) : Math.round(numeric);
+      }
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate) && parsedDate > 0) {
+      return parsedDate;
+    }
+  }
+  return null;
+}
+
+function parseHolderChartCount(rawCount: unknown): number | null {
+  if (typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0) {
+    return Math.round(rawCount);
+  }
+  if (typeof rawCount === 'string') {
+    const trimmed = rawCount.trim().replace(/,/g, '');
+    if (!trimmed) return null;
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric >= 0) {
+      return Math.round(numeric);
+    }
+  }
+  return null;
+}
+
+export function parseHoldersChartPayload(
+  address: string,
+  days: HoldersChartDays,
+  rawPayload: unknown,
+  now: Date = new Date(),
+  errorMessage?: string,
+): TokenHoldersChartPayload {
+  const unavailablePayload = (msg: string = HOLDERS_HISTORY_UNAVAILABLE_TEXT): TokenHoldersChartPayload => ({
+    status: 'unavailable',
+    address,
+    days,
+    points: [],
+    minHolders: null,
+    maxHolders: null,
+    earliestHolders: null,
+    latestHolders: null,
+    netChangeHolders: null,
+    netChangePct: null,
+    source: `${HOLDERS_CHART_SOURCE_LABEL} (days=${days})`,
+    message: msg,
+    fetchedAt: now.toISOString(),
+  });
+
+  if (!rawPayload || typeof rawPayload !== 'object') {
+    return unavailablePayload(errorMessage ? HOLDERS_HISTORY_UNAVAILABLE_TEXT : HOLDERS_HISTORY_UNAVAILABLE_TEXT);
+  }
+
+  const root = rawPayload as Record<string, unknown>;
+  const dataObj =
+    root.data && typeof root.data === 'object'
+      ? (root.data as Record<string, unknown>)
+      : root;
+  const attrs =
+    dataObj.attributes && typeof dataObj.attributes === 'object'
+      ? (dataObj.attributes as Record<string, unknown>)
+      : dataObj;
+
+  const rawListCandidates = [
+    attrs.token_holders_list,
+    attrs.holders_list,
+    attrs.holders,
+    root.token_holders_list,
+    root.holders_list,
+  ];
+  const rawList = rawListCandidates.find((c) => Array.isArray(c)) as unknown[] | undefined;
+
+  if (!rawList || rawList.length === 0) {
+    return unavailablePayload();
+  }
+
+  const byTimestamp = new Map<number, number>();
+
+  for (const entry of rawList) {
+    let tsMs: number | null = null;
+    let count: number | null = null;
+
+    if (Array.isArray(entry) && entry.length >= 2) {
+      tsMs = parseHolderChartTimestampMs(entry[0]);
+      count = parseHolderChartCount(entry[1]);
+    } else if (entry && typeof entry === 'object') {
+      const rec = entry as Record<string, unknown>;
+      tsMs = parseHolderChartTimestampMs(
+        rec.timestamp ?? rec.date ?? rec.time ?? rec.datetime ?? rec.t,
+      );
+      count = parseHolderChartCount(
+        rec.holders ??
+          rec.holders_count ??
+          rec.token_holders ??
+          rec.count ??
+          rec.total_holders ??
+          rec.value,
+      );
+    }
+
+    if (tsMs !== null && count !== null) {
+      byTimestamp.set(tsMs, count);
+    }
+  }
+
+  if (byTimestamp.size === 0) {
+    return unavailablePayload();
+  }
+
+  const sortedTimestamps = Array.from(byTimestamp.keys()).sort((a, b) => a - b);
+  const points: HoldersChartPoint[] = sortedTimestamps.map((timestampMs) => ({
+    timestampMs,
+    isoDate: new Date(timestampMs).toISOString(),
+    holdersCount: byTimestamp.get(timestampMs) ?? 0,
+  }));
+
+  let minHolders = points[0].holdersCount;
+  let maxHolders = points[0].holdersCount;
+  for (const pt of points) {
+    if (pt.holdersCount < minHolders) minHolders = pt.holdersCount;
+    if (pt.holdersCount > maxHolders) maxHolders = pt.holdersCount;
+  }
+
+  const earliestHolders = points[0].holdersCount;
+  const latestHolders = points[points.length - 1].holdersCount;
+  const netChangeHolders = latestHolders - earliestHolders;
+  const netChangePct =
+    earliestHolders > 0
+      ? Number((((latestHolders - earliestHolders) / earliestHolders) * 100).toFixed(2))
+      : null;
+
+  return {
+    status: 'ok',
+    address,
+    days,
+    points,
+    minHolders,
+    maxHolders,
+    earliestHolders,
+    latestHolders,
+    netChangeHolders,
+    netChangePct,
+    source: `${HOLDERS_CHART_SOURCE_LABEL} (days=${days})`,
+    message: null,
+    fetchedAt: now.toISOString(),
+  };
+}
+
+export async function fetchTokenHoldersChart(
+  rawAddress: unknown,
+  rawDays: unknown = '30',
+  options: {
+    env?: Record<string, string | undefined>;
+    fetchOptions?: CoinGeckoFetchOptions;
+    now?: Date;
+  } = {},
+): Promise<TokenHoldersChartOutcome> {
+  if (!isValidSolanaAddress(rawAddress)) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Please enter a valid Solana token mint address (32–44 Base58 characters).',
+    };
+  }
+
+  const address = rawAddress.trim();
+  const days = normalizeHoldersChartDays(rawDays);
+  const apiKey = readCoinGeckoApiKey(options.env ?? process.env);
+  if (!apiKey) {
+    return {
+      ok: false,
+      status: 503,
+      error:
+        'COINGECKO_API_KEY is not configured on the server. Add your CoinGecko Pro API key to the server environment and try again.',
+    };
+  }
+
+  // Cached 5 minutes (300,000 ms) + retry once on 429
+  const fetchOpts: CoinGeckoFetchOptions = {
+    useCache: true,
+    cacheTtlMs: HOLDERS_CHART_CACHE_TTL_MS,
+    retryOn429: true,
+    ...options.fetchOptions,
+  };
+
+  const now = options.now ?? new Date();
+  const chartUrl = buildTokenHoldersChartUrl(address, days);
+  const res = await fetchCoinGeckoEndpoint(chartUrl, apiKey, fetchOpts);
+
+  const payload = parseHoldersChartPayload(
+    address,
+    days,
+    res.ok ? res.data : null,
+    now,
+    res.ok ? undefined : res.error,
   );
 
   return {
